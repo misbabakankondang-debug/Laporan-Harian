@@ -10,6 +10,7 @@ import {
   JenjangType,
   SHIFT_OPTIONS,
   JABATAN_OPTIONS,
+  StudentRecord,
 } from '../types/report';
 import {
   formatReportTicketNumber,
@@ -26,7 +27,6 @@ import {
 import { JenjangEntryFormCard } from './JenjangEntryFormCard';
 import {
   SubmitReportResult,
-  getStorageAttachmentPublicUrl,
   resolveAttachmentDisplayUrls,
   uploadAttachmentToStorage,
 } from '../lib/supabase';
@@ -35,6 +35,7 @@ import { sanitizeImageUrl } from '../utils/printPdf';
 
 interface EditReportModalProps {
   report: ReportItem;
+  students?: StudentRecord[];
   isOpen: boolean;
   onClose: () => void;
   onSave: (updatedReport: ReportItem) => Promise<SubmitReportResult>;
@@ -43,6 +44,7 @@ interface EditReportModalProps {
 
 export const EditReportModal: React.FC<EditReportModalProps> = ({
   report,
+  students = [],
   isOpen,
   onClose,
   onSave,
@@ -93,6 +95,8 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
   const [isModeBUploading, setIsModeBUploading] = useState(false);
   const [modeBUploadNotice, setModeBUploadNotice] = useState<string | null>(null);
   const [resolvedModeBUrls, setResolvedModeBUrls] = useState<Record<string, string>>({});
+  const [resolvingModeBPaths, setResolvingModeBPaths] = useState<Record<string, boolean>>({});
+  const [failedModeBPaths, setFailedModeBPaths] = useState<Record<string, boolean>>({});
   const modeBFileInputRef = useRef<HTMLInputElement>(null);
   const latestAttachmentsRef = useRef<AttachmentFile[]>(attachments);
   latestAttachmentsRef.current = attachments;
@@ -108,19 +112,70 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
 
   useEffect(() => {
     const missingPaths = attachments.filter(
-      (att) => att.storagePath && !resolvedModeBUrls[att.storagePath]
+      (att) =>
+        att.storagePath &&
+        !resolvedModeBUrls[att.storagePath] &&
+        !resolvingModeBPaths[att.storagePath] &&
+        !failedModeBPaths[att.storagePath]
     );
     if (missingPaths.length === 0) return;
 
+    const targetPaths = Array.from(
+      new Set(missingPaths.map((att) => String(att.storagePath || '').trim()).filter(Boolean))
+    );
+    if (targetPaths.length === 0) return;
+
     let cancelled = false;
-    void resolveAttachmentDisplayUrls(missingPaths, 3600).then((urls) => {
-      if (cancelled || Object.keys(urls).length === 0) return;
-      setResolvedModeBUrls((prev) => ({ ...prev, ...urls }));
+    setResolvingModeBPaths((prev) => {
+      const next = { ...prev };
+      targetPaths.forEach((p) => {
+        next[p] = true;
+      });
+      return next;
     });
+
+    void resolveAttachmentDisplayUrls(missingPaths, 3600)
+      .then((urls) => {
+        if (cancelled) return;
+        if (Object.keys(urls).length > 0) {
+          setResolvedModeBUrls((prev) => ({ ...prev, ...urls }));
+        }
+        const unresolved = targetPaths.filter((p) => !urls[p]);
+        if (unresolved.length > 0) {
+          setFailedModeBPaths((prev) => {
+            const next = { ...prev };
+            unresolved.forEach((p) => {
+              next[p] = true;
+            });
+            return next;
+          });
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFailedModeBPaths((prev) => {
+          const next = { ...prev };
+          targetPaths.forEach((p) => {
+            next[p] = true;
+          });
+          return next;
+        });
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setResolvingModeBPaths((prev) => {
+          const next = { ...prev };
+          targetPaths.forEach((p) => {
+            delete next[p];
+          });
+          return next;
+        });
+      });
+
     return () => {
       cancelled = true;
     };
-  }, [attachments, resolvedModeBUrls]);
+  }, [attachments, resolvedModeBUrls, resolvingModeBPaths, failedModeBPaths]);
 
   const isAnyEntryPhotoUploading = Object.values(uploadingEntries).some(Boolean);
   const isAnyPhotoUploading = isAnyEntryPhotoUploading || isModeBUploading;
@@ -625,6 +680,7 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
                     index={idx}
                     totalEntries={entries.length}
                     usedJenjangsByOthers={others}
+                    students={students}
                     errors={entryErrors[entry.id]}
                     uploadContextId={report.id}
                     onUploadingChange={handleEntryUploadingChange}
@@ -700,16 +756,18 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
                   {attachments.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {attachments.map((file) => {
-                        const resolvedUrl =
-                          (file.storagePath
-                            ? resolvedModeBUrls[file.storagePath] ||
-                              getStorageAttachmentPublicUrl(file.storagePath)
-                            : '') ||
-                          file.url ||
-                          file.dataUrl;
+                        const resolvedUrl = file.storagePath
+                          ? resolvedModeBUrls[file.storagePath] || ''
+                          : file.url || file.dataUrl;
                         const safePreviewSrc = isImageAttachmentFile(file)
                           ? sanitizeImageUrl(resolvedUrl)
                           : null;
+                        const isLoadingSigned = Boolean(
+                          file.storagePath && resolvingModeBPaths[file.storagePath]
+                        );
+                        const isFailedSigned = Boolean(
+                          file.storagePath && failedModeBPaths[file.storagePath]
+                        );
                         return (
                           <div
                             key={file.id}
@@ -720,8 +778,25 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
                                 <img
                                   src={safePreviewSrc}
                                   alt={file.name}
+                                  onError={() => {
+                                    if (file.storagePath) {
+                                      const path = file.storagePath;
+                                      setResolvedModeBUrls((prev) => {
+                                        if (!(path in prev)) return prev;
+                                        const next = { ...prev };
+                                        delete next[path];
+                                        return next;
+                                      });
+                                      setFailedModeBPaths((prev) => ({
+                                        ...prev,
+                                        [path]: true,
+                                      }));
+                                    }
+                                  }}
                                   className="w-8 h-8 rounded object-cover border border-slate-200 shrink-0"
                                 />
+                              ) : isImageAttachmentFile(file) && isLoadingSigned ? (
+                                <Loader2 className="w-4 h-4 text-indigo-500 animate-spin shrink-0" />
                               ) : isImageAttachmentFile(file) ? (
                                 <ImageIcon className="w-4 h-4 text-indigo-500 shrink-0" />
                               ) : (
@@ -734,6 +809,19 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
                                 <p className="text-[10.5px] text-slate-400 font-mono tabular-nums">
                                   {formatFileSize(file.size)}
                                 </p>
+                                {!safePreviewSrc && isImageAttachmentFile(file) && file.storagePath && (
+                                  <p
+                                    className={`text-[10px] ${
+                                      isLoadingSigned ? 'text-slate-500' : 'text-rose-600'
+                                    }`}
+                                  >
+                                    {isLoadingSigned
+                                      ? 'Memuat Signed URL...'
+                                      : isFailedSigned
+                                        ? 'Signed URL gagal dimuat'
+                                        : 'Signed URL tidak tersedia'}
+                                  </p>
+                                )}
                               </div>
                             </div>
                             <button

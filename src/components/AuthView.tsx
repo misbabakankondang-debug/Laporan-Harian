@@ -242,8 +242,28 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess }) => {
             </button>
           </form>
 
-          <div className="pt-4 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed text-center">
-            Akun pengguna SIBAHAR dikelola oleh Administrator. Hubungi Administrator apabila akun belum aktif atau lupa kata sandi.
+          <div className="pt-4 border-t border-slate-100 text-[11px] sm:text-xs text-slate-500 leading-relaxed text-center space-y-2">
+            <div>
+              <p>Akun pengguna SIBAHAR dikelola oleh Administrator:</p>
+              <p className="font-semibold text-slate-700 mt-0.5">
+                Igar Nurdiansah (Wali Asrama)
+              </p>
+            </div>
+            <div>
+              <p>
+                Apabila akun Anda belum aktif, lupa kata sandi, atau mengalami kendala dalam menggunakan SIBAHAR, silakan menghubungi Administrator melalui WhatsApp:
+              </p>
+              <p className="mt-1">
+                <a
+                  href="https://wa.me/6282118333614"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center font-semibold text-emerald-700 hover:text-emerald-800 underline underline-offset-2 tabular-nums"
+                >
+                  0821-1833-3614
+                </a>
+              </p>
+            </div>
           </div>
         </div>
       </div>

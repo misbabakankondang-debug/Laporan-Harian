@@ -16,6 +16,7 @@ import {
   ZoomIn,
   RefreshCw,
   Loader2,
+  Users,
 } from 'lucide-react';
 import { ReportItem, ReportStatus, AppSettings, UserProfile } from '../types/report';
 import {
@@ -35,6 +36,7 @@ import {
   getReporterRoleDisplayLabel,
   isImageAttachmentFile,
   MAX_CHECKLIST_EVIDENCE_PHOTOS,
+  getStudentIncidentCategoryDisplay,
 } from '../utils/formatters';
 import {
   openPrintPdfTab,
@@ -1055,6 +1057,51 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
                           </p>
                           <div className="p-3.5 bg-white rounded-lg border border-slate-200 text-xs sm:text-sm text-slate-800 whitespace-pre-wrap leading-relaxed text-justify">
                             {entry.incidentDescription || '-'}
+                          </div>
+                        </div>
+                      )}
+
+                      {Array.isArray(entry.involvedStudents) && entry.involvedStudents.length > 0 && (
+                        <div className="border border-indigo-200 rounded-lg overflow-hidden bg-white mt-3">
+                          <div className="px-3.5 py-2 bg-indigo-50/70 border-b border-indigo-200 flex items-center justify-between gap-2">
+                            <h5 className="text-[11px] font-bold text-indigo-950 uppercase tracking-wider flex items-center gap-1.5">
+                              <Users className="w-3.5 h-3.5 text-indigo-700" />
+                              <span>Data Siswa yang Terlibat ({entry.involvedStudents.length} Siswa)</span>
+                            </h5>
+                          </div>
+                          <div className="divide-y divide-slate-100">
+                            {entry.involvedStudents.map((st, sIdx) => (
+                              <div key={st.id || `${st.studentId}-${sIdx}`} className="p-3 space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="text-xs font-bold text-slate-900">
+                                    <span className="font-mono text-slate-500 mr-1.5">{sIdx + 1}.</span>
+                                    {st.studentName}{' '}
+                                    <span className="font-normal text-slate-600">
+                                      ({st.gender} · {st.jenjang} · Kelas {st.kelas || '-'})
+                                    </span>
+                                  </div>
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded border text-[10.5px] font-semibold ${
+                                      st.incidentCategory === 'Pelanggaran'
+                                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                        : st.incidentCategory === 'Sakit'
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    }`}
+                                  >
+                                    {getStudentIncidentCategoryDisplay(
+                                      st.incidentCategory,
+                                      st.customCategory
+                                    )}
+                                  </span>
+                                </div>
+                                {st.description && (
+                                  <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap pl-0 sm:pl-4">
+                                    {st.description}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
                           </div>
                         </div>
                       )}

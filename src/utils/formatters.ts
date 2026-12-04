@@ -10,6 +10,11 @@ import {
   ReportJenjangEntry,
   ReportPriority,
   ReportStatus,
+  ReportStudentIncident,
+  STUDENT_INCIDENT_CATEGORY_OPTIONS,
+  StudentGender,
+  StudentIncidentCategory,
+  StudentRecord,
   USER_ROLES,
   UserProfile,
   UserRole,
@@ -426,6 +431,166 @@ export function normalizeChecklistAnswers(
   });
 }
 
+export function normalizeTextWhitespace(value: unknown): string {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeStudentGender(raw: unknown): StudentGender | '' {
+  const cleaned = normalizeTextWhitespace(raw).toLowerCase();
+  if (!cleaned) return '';
+  if (
+    cleaned === 'laki-laki' ||
+    cleaned === 'laki laki' ||
+    cleaned === 'l' ||
+    cleaned === 'putra' ||
+    cleaned === 'putera'
+  ) {
+    return 'Laki-laki';
+  }
+  if (
+    cleaned === 'perempuan' ||
+    cleaned === 'p' ||
+    cleaned === 'putri' ||
+    cleaned === 'puteri' ||
+    cleaned === 'wanita'
+  ) {
+    return 'Perempuan';
+  }
+  return '';
+}
+
+export function normalizeJenjangType(raw: unknown): JenjangType | '' {
+  const cleaned = normalizeTextWhitespace(raw).toUpperCase();
+  if (cleaned === 'SRD' || cleaned === 'SRMP' || cleaned === 'SRMA') {
+    return cleaned;
+  }
+  return '';
+}
+
+export function normalizeStudentIncidentCategory(raw: unknown): StudentIncidentCategory | '' {
+  const cleaned = normalizeTextWhitespace(raw).toLowerCase();
+  if (cleaned === 'pelanggaran') return 'Pelanggaran';
+  if (cleaned === 'sakit') return 'Sakit';
+  if (cleaned === 'lainnya') return 'Lainnya';
+  return '';
+}
+
+export function getStudentIncidentCategoryDisplay(
+  incidentCategory?: string,
+  customCategory?: string
+): string {
+  const cat = normalizeStudentIncidentCategory(incidentCategory) || String(incidentCategory || '').trim();
+  const custom = normalizeTextWhitespace(customCategory);
+  if (cat === 'Lainnya') {
+    return custom ? `Lainnya: ${custom}` : 'Lainnya';
+  }
+  return cat || '-';
+}
+
+export function normalizeStudentIdentityKey(input: {
+  fullName: string;
+  gender: string;
+  jenjang: string;
+  kelas: string;
+}): string {
+  const name = normalizeTextWhitespace(input.fullName).toLowerCase();
+  const gender = (normalizeStudentGender(input.gender) || normalizeTextWhitespace(input.gender)).toLowerCase();
+  const jenjang = (normalizeJenjangType(input.jenjang) || normalizeTextWhitespace(input.jenjang)).toUpperCase();
+  const kelas = normalizeTextWhitespace(input.kelas).toLowerCase();
+  return `${name}::${gender}::${jenjang}::${kelas}`;
+}
+
+export function findDuplicateStudent(
+  candidate: {
+    fullName: string;
+    gender: string;
+    jenjang: string;
+    kelas: string;
+  },
+  existingStudents: StudentRecord[],
+  excludeStudentId?: string
+): StudentRecord | undefined {
+  const key = normalizeStudentIdentityKey(candidate);
+  return existingStudents.find(
+    (s) =>
+      s.id !== excludeStudentId &&
+      normalizeStudentIdentityKey({
+        fullName: s.fullName,
+        gender: s.gender,
+        jenjang: s.jenjang,
+        kelas: s.kelas,
+      }) === key
+  );
+}
+
+export function normalizeReportStudentIncident(
+  raw: any,
+  fallbackJenjang?: JenjangType | ''
+): ReportStudentIncident | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const studentId = String(raw.studentId || raw.student_id || '').trim();
+  const studentName = normalizeTextWhitespace(
+    raw.studentName || raw.student_name_snapshot || raw.fullName
+  );
+  const gender = normalizeStudentGender(
+    raw.gender || raw.student_gender_snapshot
+  ) as StudentGender | '';
+  const jenjang = normalizeJenjangType(raw.jenjang || fallbackJenjang) as JenjangType | '';
+  const kelas = normalizeTextWhitespace(raw.kelas || raw.kelas_snapshot);
+  const incidentCategory = normalizeStudentIncidentCategory(
+    raw.incidentCategory || raw.incident_category
+  );
+  const customCategory = normalizeTextWhitespace(raw.customCategory || raw.custom_category);
+  const description = typeof raw.description === 'string'
+    ? raw.description
+    : typeof raw.incident_description === 'string'
+      ? raw.incident_description
+      : '';
+
+  if (!studentId && !studentName) return null;
+
+  return {
+    ...(raw.id ? { id: String(raw.id) } : {}),
+    studentId,
+    studentName,
+    gender: (gender || 'Laki-laki') as StudentGender,
+    jenjang: (jenjang || fallbackJenjang || 'SRD') as JenjangType,
+    kelas,
+    incidentCategory,
+    ...(incidentCategory === 'Lainnya' ? { customCategory } : {}),
+    description,
+    ...(typeof raw.isStudentActiveAtSelection === 'boolean'
+      ? { isStudentActiveAtSelection: raw.isStudentActiveAtSelection }
+      : {}),
+  };
+}
+
+export function getReportInvolvedStudents(
+  report: Pick<ReportItem, 'entries'>
+): Array<{ entryId: string; entryJenjang: JenjangType | ''; item: ReportStudentIncident }> {
+  if (!Array.isArray(report?.entries) || report.entries.length === 0) return [];
+  const results: Array<{
+    entryId: string;
+    entryJenjang: JenjangType | '';
+    item: ReportStudentIncident;
+  }> = [];
+
+  for (const entry of report.entries) {
+    const list = Array.isArray(entry?.involvedStudents) ? entry.involvedStudents : [];
+    for (const st of list) {
+      if (!st || !st.studentId) continue;
+      results.push({
+        entryId: entry.id,
+        entryJenjang: entry.jenjang || '',
+        item: st,
+      });
+    }
+  }
+  return results;
+}
+
 export function createEmptyJenjangEntry(jenjang: JenjangType | '' = ''): ReportJenjangEntry {
   let rand = '';
   try {
@@ -448,6 +613,7 @@ export function createEmptyJenjangEntry(jenjang: JenjangType | '' = ''): ReportJ
     checklistAnswers: createDefaultChecklistAnswers(),
     hasYesAnswer: false,
     incidentDescription: '',
+    involvedStudents: [],
   };
 }
 
@@ -458,13 +624,19 @@ export function normalizeJenjangEntry(raw: any, index = 0): ReportJenjangEntry {
     mode === 'checklist' && checklistAnswers.some((item) => item.answer === 'ya');
   const dormitoryTypes = normalizeDormitoryTypes(raw?.dormitoryTypes, raw?.dormitoryType);
   const dormitoryType = formatDormitoryTypesLabel(dormitoryTypes, raw?.dormitoryType);
+  const entryJenjang: JenjangType | '' =
+    raw?.jenjang === 'SRD' || raw?.jenjang === 'SRMP' || raw?.jenjang === 'SRMA'
+      ? raw.jenjang
+      : '';
+  const involvedStudents = Array.isArray(raw?.involvedStudents)
+    ? raw.involvedStudents
+        .map((st: any) => normalizeReportStudentIncident(st, entryJenjang))
+        .filter((st: ReportStudentIncident | null): st is ReportStudentIncident => Boolean(st))
+    : [];
 
   return {
     id: String(raw?.id || `entry-${index + 1}`),
-    jenjang:
-      raw?.jenjang === 'SRD' || raw?.jenjang === 'SRMP' || raw?.jenjang === 'SRMA'
-        ? raw.jenjang
-        : '',
+    jenjang: entryJenjang,
     dormitoryType,
     dormitoryTypes,
     category: (raw?.category || '') as ReportCategory | '',
@@ -475,6 +647,7 @@ export function normalizeJenjangEntry(raw: any, index = 0): ReportJenjangEntry {
     hasYesAnswer,
     incidentDescription:
       typeof raw?.incidentDescription === 'string' ? raw.incidentDescription : '',
+    involvedStudents,
   };
 }
 
@@ -491,6 +664,13 @@ export function reportHasYesFindings(report: ReportItem): boolean {
   return report.entries.some((entry) => entryHasYesFindings(entry));
 }
 
+export interface StudentIncidentRowError {
+  studentId?: string;
+  incidentCategory?: string;
+  customCategory?: string;
+  description?: string;
+}
+
 export interface EntryValidationErrors {
   jenjang?: string;
   dormitoryType?: string;
@@ -504,6 +684,8 @@ export interface EntryValidationErrors {
   yesDescriptionErrors?: Record<number, string>;
   yesAttachmentErrors?: Record<number, string>;
   incidentDescription?: string;
+  involvedStudentsSummary?: string;
+  involvedStudentErrors?: Record<number, StudentIncidentRowError>;
 }
 
 export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
@@ -606,6 +788,56 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
       }
     }
 
+    const involvedList = Array.isArray(entry.involvedStudents) ? entry.involvedStudents : [];
+    if (involvedList.length > 0) {
+      const studentErrors: Record<number, StudentIncidentRowError> = {};
+      const seenStudentIds = new Set<string>();
+
+      involvedList.forEach((st, stIdx) => {
+        const rowErr: StudentIncidentRowError = {};
+        const sid = String(st?.studentId || '').trim();
+        if (!sid) {
+          rowErr.studentId = 'Nama siswa wajib dipilih dari daftar master siswa aktif.';
+        } else if (seenStudentIds.has(sid)) {
+          rowErr.studentId = 'Siswa yang sama tidak boleh ditambahkan dua kali pada entri ini.';
+        } else {
+          seenStudentIds.add(sid);
+          if (entry.jenjang && st.jenjang && st.jenjang !== entry.jenjang) {
+            rowErr.studentId = `Jenjang siswa (${st.jenjang}) harus sesuai dengan jenjang entri (${entry.jenjang}).`;
+          }
+        }
+
+        const cat = normalizeStudentIncidentCategory(st?.incidentCategory);
+        if (!cat || !STUDENT_INCIDENT_CATEGORY_OPTIONS.includes(cat)) {
+          rowErr.incidentCategory = 'Kategori kejadian siswa wajib dipilih.';
+        } else if (cat === 'Lainnya' && !normalizeTextWhitespace(st?.customCategory)) {
+          rowErr.customCategory = 'Kategori manual siswa wajib diisi saat memilih "Lainnya".';
+        }
+
+        if (!String(st?.description || '').trim()) {
+          rowErr.description = 'Keterangan kejadian untuk siswa ini wajib diisi.';
+        }
+
+        if (Object.keys(rowErr).length > 0) {
+          studentErrors[stIdx] = rowErr;
+        }
+      });
+
+      if (Object.keys(studentErrors).length > 0) {
+        errs.involvedStudentErrors = studentErrors;
+        const firstRowIdx = Number(Object.keys(studentErrors)[0]);
+        const firstRowErr = studentErrors[firstRowIdx];
+        const firstDetail =
+          firstRowErr.studentId ||
+          firstRowErr.incidentCategory ||
+          firstRowErr.customCategory ||
+          firstRowErr.description ||
+          'Data siswa terlibat belum lengkap.';
+        errs.involvedStudentsSummary = `Periksa isian Data Siswa yang Terlibat baris #${firstRowIdx + 1}: ${firstDetail}`;
+        if (!firstErrorMessage) firstErrorMessage = `${label}: ${errs.involvedStudentsSummary}`;
+      }
+    }
+
     if (Object.keys(errs).length > 0) {
       entryErrors[entry.id] = errs;
     }
@@ -642,6 +874,18 @@ export function buildReportSummariesFromEntries(entries: ReportJenjangEntry[]): 
       normalized.dormitoryType
     );
     const dormitoryType = formatDormitoryTypesLabel(dormitoryTypes, normalized.dormitoryType);
+    const cleanedInvolvedStudents: ReportStudentIncident[] = (normalized.involvedStudents || [])
+      .map((st) => ({
+        ...st,
+        studentName: normalizeTextWhitespace(st.studentName),
+        kelas: normalizeTextWhitespace(st.kelas),
+        customCategory:
+          st.incidentCategory === 'Lainnya'
+            ? normalizeTextWhitespace(st.customCategory)
+            : undefined,
+        description: String(st.description || '').trim(),
+      }))
+      .filter((st) => Boolean(st.studentId));
 
     if (normalized.mode === 'checklist') {
       const cleanedAnswers = (normalized.checklistAnswers || []).map((item) => ({
@@ -670,6 +914,7 @@ export function buildReportSummariesFromEntries(entries: ReportJenjangEntry[]): 
         checklistAnswers: cleanedAnswers,
         hasYesAnswer: hasYes,
         incidentDescription: perQuestionSummary,
+        involvedStudents: cleanedInvolvedStudents,
       };
     }
     return {
@@ -678,6 +923,7 @@ export function buildReportSummariesFromEntries(entries: ReportJenjangEntry[]): 
       dormitoryType,
       hasYesAnswer: false,
       incidentDescription: String(normalized.incidentDescription || '').trim(),
+      involvedStudents: cleanedInvolvedStudents,
     };
   });
 
@@ -821,6 +1067,19 @@ export function reportMatchesSearchQuery(report: ReportItem, query: string): boo
       if (
         Array.isArray(entry.checklistAnswers) &&
         entry.checklistAnswers.some((ans) => (ans.description || '').toLowerCase().includes(q))
+      ) {
+        return true;
+      }
+      if (
+        Array.isArray(entry.involvedStudents) &&
+        entry.involvedStudents.some(
+          (st) =>
+            (st.studentName || '').toLowerCase().includes(q) ||
+            (st.kelas || '').toLowerCase().includes(q) ||
+            (st.incidentCategory || '').toLowerCase().includes(q) ||
+            (st.customCategory || '').toLowerCase().includes(q) ||
+            (st.description || '').toLowerCase().includes(q)
+        )
       ) {
         return true;
       }

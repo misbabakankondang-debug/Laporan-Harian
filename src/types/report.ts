@@ -54,6 +54,64 @@ export const CHECKLIST_QUESTIONS: readonly string[] = [
   'Apakah terdapat kejadian penting lainnya yang berpotensi mengganggu operasional sekolah atau memerlukan perhatian pimpinan?',
 ];
 
+export type StudentGender = 'Laki-laki' | 'Perempuan';
+
+export const STUDENT_GENDER_OPTIONS: readonly StudentGender[] = ['Laki-laki', 'Perempuan'];
+
+export interface StudentRecord {
+  id: string;
+  fullName: string;
+  gender: StudentGender;
+  jenjang: JenjangType;
+  kelas: string;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type StudentIncidentCategory = 'Pelanggaran' | 'Sakit' | 'Lainnya';
+
+export const STUDENT_INCIDENT_CATEGORY_OPTIONS: readonly StudentIncidentCategory[] = [
+  'Pelanggaran',
+  'Sakit',
+  'Lainnya',
+];
+
+export interface ReportStudentIncident {
+  id?: string;
+  studentId: string;
+  studentName: string;
+  gender: StudentGender;
+  jenjang: JenjangType;
+  kelas: string;
+  incidentCategory: StudentIncidentCategory | '';
+  customCategory?: string;
+  description: string;
+  isStudentActiveAtSelection?: boolean;
+}
+
+export interface StudentIncidentHistoryRecord {
+  id: string;
+  reportId: string;
+  reportNumberSnapshot?: string;
+  reportTitleSnapshot?: string;
+  reportStatusSnapshot?: string;
+  entryId: string;
+  studentId: string;
+  jenjang: JenjangType;
+  studentName: string;
+  gender: StudentGender;
+  kelas: string;
+  incidentCategory: StudentIncidentCategory;
+  customCategory?: string;
+  description: string;
+  incidentDate: string;
+  shift?: string;
+  reporterId: string;
+  reporterName: string;
+  createdAt: string;
+}
+
 export interface ChecklistItemResponse {
   questionIndex: number; // 1..10
   question: string;
@@ -74,6 +132,7 @@ export interface ReportJenjangEntry {
   checklistAnswers?: ChecklistItemResponse[];
   hasYesAnswer?: boolean;
   incidentDescription?: string;
+  involvedStudents?: ReportStudentIncident[]; // Data Siswa yang Terlibat (opsional)
 }
 
 export type ReportCategory = 

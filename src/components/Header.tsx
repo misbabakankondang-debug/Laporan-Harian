@@ -46,6 +46,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Dashboard Utama (SIBAHAR)';
       case 'create':
         return 'Formulir Pembuatan Laporan';
+      case 'students':
+        return 'Manajemen Data Siswa Master';
       case 'stats':
         return 'Ringkasan & Statistik Pelaporan';
       case 'history':
@@ -63,6 +65,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Sistem Informasi Berita Aktual Harian · Sekolah Rakyat Terintegerasi 1 Sumedang - Kementerian Sosial RI';
       case 'create':
         return 'Ajukan laporan kendala teknis, sarana, atau operasional kantor';
+      case 'students':
+        return 'Kelola master data siswa per jenjang, status aktif, dan impor Excel (Khusus Admin)';
       case 'stats':
         return 'Pemantauan tren, waktu tanggap, dan metrik penyelesaian';
       case 'history':

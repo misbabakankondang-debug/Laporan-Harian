@@ -23,7 +23,16 @@ import {
   HeartHandshake,
   Trash2
 } from 'lucide-react';
-import { ReportItem, UserProfile, AppSettings, USER_ROLES, JENJANG_OPTIONS } from '../types/report';
+import {
+  ReportItem,
+  UserProfile,
+  AppSettings,
+  USER_ROLES,
+  JENJANG_OPTIONS,
+  StudentRecord,
+  StudentIncidentHistoryRecord,
+} from '../types/report';
+import { StudentIncidentRecapSection } from './StudentIncidentRecapSection';
 import { 
   priorityLabels, 
   statusLabels, 
@@ -52,15 +61,21 @@ import { DeleteReportResult } from '../lib/supabase';
 
 interface MainDashboardViewProps {
   reports: ReportItem[];
+  students?: StudentRecord[];
+  reportStudentIncidents?: StudentIncidentHistoryRecord[];
+  reportStudentsTableMissing?: boolean;
   userProfile: UserProfile;
   appSettings: AppSettings;
-  onNavigateToTab: (tab: 'create' | 'stats' | 'history' | 'settings') => void;
+  onNavigateToTab: (tab: 'create' | 'students' | 'stats' | 'history' | 'settings') => void;
   onViewReport: (report: ReportItem) => void;
   onDeleteReport?: (reportId: string) => Promise<DeleteReportResult> | void;
 }
 
 export const MainDashboardView: React.FC<MainDashboardViewProps> = ({
   reports,
+  students = [],
+  reportStudentIncidents = [],
+  reportStudentsTableMissing = false,
   userProfile,
   appSettings,
   onNavigateToTab,
@@ -308,16 +323,32 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = ({
         </div>
       )}
 
-      {/* 2. DASHBOARD ADMIN: STATISTIK AKUN PENGGUNA & PENGATURAN APLIKASI */}
+      {/* 2. DASHBOARD ADMIN: STATISTIK AKUN PENGGUNA, DATA SISWA & PENGATURAN APLIKASI */}
       {isAdmin && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="p-5 bg-white rounded-2xl border border-purple-200 shadow-sm space-y-2">
             <div className="flex items-center justify-between text-purple-800">
               <span className="text-xs font-bold uppercase tracking-wider">Statistik Akun Pengguna</span>
               <Users className="w-5 h-5" />
             </div>
-            <p className="text-2xl font-black text-slate-900 font-mono">{allUsersList.length} Akun</p>
+            <p className="text-2xl font-black text-slate-900 font-mono tabular-nums">{allUsersList.length} Akun</p>
             <p className="text-xs text-slate-500">6 jenis kewenangan hak akses terdaftar di sistem SIBAHAR.</p>
+          </div>
+
+          <div
+            onClick={() => onNavigateToTab('students')}
+            className="p-5 bg-white rounded-2xl border border-indigo-200 shadow-sm hover:border-indigo-400 transition cursor-pointer space-y-2 group"
+          >
+            <div className="flex items-center justify-between text-indigo-700">
+              <span className="text-xs font-bold uppercase tracking-wider">Master Data Siswa</span>
+              <GraduationCap className="w-5 h-5" />
+            </div>
+            <p className="text-2xl font-black text-slate-900 font-mono tabular-nums">
+              {students.filter((s) => s.isActive).length} Aktif
+            </p>
+            <p className="text-xs text-slate-500">
+              Kelola siswa SRD/SRMP/SRMA, status aktif, dan impor Excel.
+            </p>
           </div>
 
           <div 
@@ -733,6 +764,16 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = ({
         )}
       </div>
 
+      {/* ================= REKAPITULASI KEJADIAN SISWA (RBAC-SCOPED) ================= */}
+      <StudentIncidentRecapSection
+        accessibleReports={accessibleReports}
+        reportStudentIncidents={reportStudentIncidents}
+        isKepalaSekolah={isKepalaSekolah}
+        currentUser={{ id: userProfile.id, roleKey: currentRole }}
+        useRelationalSource={!reportStudentsTableMissing}
+        onViewReport={onViewReport}
+      />
+
       {/* ================= INFORMASI SATGAS & HELP DESK ================= */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bg-white p-5 rounded-2xl border border-emerald-100 shadow-sm flex items-start gap-3.5">
@@ -780,7 +821,7 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = ({
             <div className="text-center space-y-1">
               <h3 className="font-bold text-slate-900 text-sm">Hapus Laporan Selesai?</h3>
               <p className="text-xs text-slate-600">
-                Laporan <strong>#{formatReportTicketNumber(confirmDeleteReport)}</strong> ({confirmDeleteReport.title}) sudah berstatus <strong>Selesai</strong>. Apakah Anda yakin ingin menghapusnya dari sistem dan database Supabase?
+                Laporan <strong>#{formatReportTicketNumber(confirmDeleteReport)}</strong> ({confirmDeleteReport.title}) sudah berstatus <strong>Selesai</strong>. Apakah Anda yakin ingin menghapusnya dari sistem dan database Supabase? Catatan: riwayat kejadian siswa terkait tetap tersimpan aman.
               </p>
             </div>
 

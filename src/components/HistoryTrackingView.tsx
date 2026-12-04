@@ -10,7 +10,7 @@ import {
   Trash2,
   AlertTriangle
 } from 'lucide-react';
-import { ReportItem, UserRole, USER_ROLES, JENJANG_OPTIONS } from '../types/report';
+import { ReportItem, UserRole, USER_ROLES, JENJANG_OPTIONS, StudentRecord } from '../types/report';
 import { 
   priorityLabels, 
   statusLabels, 
@@ -35,6 +35,7 @@ import { SubmitReportResult, DeleteReportResult } from '../lib/supabase';
 
 interface HistoryTrackingViewProps {
   reports: ReportItem[];
+  students?: StudentRecord[];
   onViewReportDetail: (report: ReportItem) => void;
   onNavigateToCreate: () => void;
   onEditReport: (report: ReportItem) => Promise<SubmitReportResult>;
@@ -49,6 +50,7 @@ interface HistoryTrackingViewProps {
 
 export const HistoryTrackingView: React.FC<HistoryTrackingViewProps> = ({
   reports,
+  students = [],
   onViewReportDetail,
   onNavigateToCreate,
   onEditReport,
@@ -403,11 +405,17 @@ export const HistoryTrackingView: React.FC<HistoryTrackingViewProps> = ({
                         </div>
                         {entries.length > 0 ? (
                           <div className="space-y-0.5 mt-1">
-                            {entries.map((ent) => (
-                              <p key={ent.id} className="text-[11px] text-slate-600 truncate">
-                                <strong className="text-emerald-800">{ent.jenjang}</strong> · {formatDormitoryTypesLabel(ent.dormitoryTypes, ent.dormitoryType) || '-'} · {getCategoryDisplayLabel(ent.category, ent.customCategory)}
-                              </p>
-                            ))}
+                            {entries.map((ent) => {
+                              const involvedCount = Array.isArray(ent.involvedStudents)
+                                ? ent.involvedStudents.length
+                                : 0;
+                              return (
+                                <p key={ent.id} className="text-[11px] text-slate-600 truncate">
+                                  <strong className="text-emerald-800">{ent.jenjang}</strong> · {formatDormitoryTypesLabel(ent.dormitoryTypes, ent.dormitoryType) || '-'} · {getCategoryDisplayLabel(ent.category, ent.customCategory)}
+                                  {involvedCount > 0 ? ` · ${involvedCount} Siswa Terlibat` : ''}
+                                </p>
+                              );
+                            })}
                           </div>
                         ) : (
                           <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
@@ -587,6 +595,7 @@ export const HistoryTrackingView: React.FC<HistoryTrackingViewProps> = ({
       {editingReport && (
         <EditReportModal
           report={editingReport}
+          students={students}
           isOpen={Boolean(editingReport)}
           onClose={() => setEditingReport(null)}
           currentUserName={currentUserName}

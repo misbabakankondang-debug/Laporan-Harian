@@ -1,21 +1,33 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   AttachmentFile,
+  JenjangType,
   NotificationItem,
   ReportItem,
   ReportStatus,
+  ReportStudentIncident,
+  StudentGender,
+  StudentIncidentHistoryRecord,
+  StudentRecord,
   USER_ROLES,
   UserProfile,
   UserRole,
 } from '../types/report';
 import {
   formatDateTime,
+  formatReportTicketNumber,
   normalizeJenjangEntry,
   validateJenjangEntries,
   buildReportSummariesFromEntries,
   canDeleteReport,
   isImageAttachmentFile,
   MAX_CHECKLIST_EVIDENCE_PHOTOS,
+  normalizeTextWhitespace,
+  normalizeStudentGender,
+  normalizeJenjangType,
+  normalizeStudentIncidentCategory,
+  normalizeStudentIdentityKey,
+  getReportInvolvedStudents,
 } from '../utils/formatters';
 
 export const EXPECTED_SUPABASE_PROJECT_REF = 'ghpxnwlqpgbglpjgxeus';
@@ -2037,6 +2049,7 @@ export interface SubmitReportResult {
   success: boolean;
   report?: ReportItem;
   error?: string;
+  warning?: string;
 }
 
 const formatSupabaseReportError = (
@@ -2170,6 +2183,18 @@ export async function submitReportToSupabase(
     ],
   };
 
+  const precheckError = await precheckReportStudentsBeforeSave(
+    client,
+    preparedReportData.entries || [],
+    []
+  );
+  if (precheckError) {
+    return {
+      success: false,
+      error: precheckError,
+    };
+  }
+
   try {
     const dbPayload = mapReportItemToDbRow(newReport, currentUser.id, normalizedRole);
     const { data, error } = await client
@@ -2185,9 +2210,13 @@ export async function submitReportToSupabase(
       };
     }
 
+    const savedReport = mapDbReportToReportItem(data);
+    const syncResult = await syncReportStudentsInSupabase(client, savedReport);
+
     return {
       success: true,
-      report: mapDbReportToReportItem(data),
+      report: savedReport,
+      ...(syncResult.warning ? { warning: syncResult.warning } : {}),
     };
   } catch (err: any) {
     return {
@@ -2341,6 +2370,21 @@ export async function updateReportInSupabase(
     };
   }
 
+  if (Array.isArray(preparedReport.entries) && preparedReport.entries.length > 0) {
+    const existingKeys = await fetchExistingReportStudentKeys(client, reportId);
+    const precheckError = await precheckReportStudentsBeforeSave(
+      client,
+      preparedReport.entries,
+      existingKeys
+    );
+    if (precheckError) {
+      return {
+        success: false,
+        error: precheckError,
+      };
+    }
+  }
+
   try {
     const dbPayload = mapReportItemToDbRow(preparedReport, effectiveUserId, effectiveRole);
     const { data, error } = await client
@@ -2365,9 +2409,13 @@ export async function updateReportInSupabase(
       };
     }
 
+    const savedReport = mapDbReportToReportItem(data);
+    const syncResult = await syncReportStudentsInSupabase(client, savedReport);
+
     return {
       success: true,
-      report: mapDbReportToReportItem(data),
+      report: savedReport,
+      ...(syncResult.warning ? { warning: syncResult.warning } : {}),
     };
   } catch (err: any) {
     return {
@@ -2680,5 +2728,776 @@ export async function deleteReportsInSupabase(
     };
   }
 }
+
+// =========================================================================
+// MANAJEMEN DATA SISWA & RIWAYAT KEJADIAN SISWA (RELASIONAL)
+// =========================================================================
+
+const isMissingStudentTableError = (err: any): boolean => {
+  const code = String(err?.code || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('could not find the table') ||
+    (msg.includes('relation') && msg.includes('does not exist'))
+  );
+};
+
+const formatSupabaseStudentError = (
+  err: { message?: string; code?: string; details?: string } | null | undefined,
+  fallbackAction: string
+): string => {
+  if (!err) return `Gagal ${fallbackAction}.`;
+  if (isMissingStudentTableError(err)) {
+    return 'Tabel public.students atau public.report_students belum tersedia di Supabase. Jalankan migrasi SQL supabase/migrations/20261203_students_and_report_students.sql di Supabase SQL Editor lalu coba kembali.';
+  }
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '');
+  const lower = msg.toLowerCase();
+
+  if (
+    code === '42501' ||
+    lower.includes('row-level security') ||
+    lower.includes('permission denied')
+  ) {
+    return `Akses ditolak oleh kebijakan keamanan database (RLS) saat ${fallbackAction}. Pastikan Anda login dengan hak akses yang sesuai.`;
+  }
+  if (code === '23505' || lower.includes('duplicate key') || lower.includes('idx_students_unique_identity')) {
+    return 'Siswa dengan kombinasi Nama Lengkap, Jenis Kelamin, Jenjang, dan Kelas yang sama sudah terdaftar di database.';
+  }
+  if (code === '23503' || lower.includes('foreign key')) {
+    return 'Referensi relasi database menolak operasi ini. Pastikan migrasi SQL terbaru SIBAHAR sudah diterapkan di Supabase.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('network')) {
+    return `Koneksi ke server Supabase terputus saat ${fallbackAction}.`;
+  }
+  return msg || `Gagal ${fallbackAction} ke database Supabase.`;
+};
+
+export interface StudentMutationPayload {
+  fullName: string;
+  gender: StudentGender;
+  jenjang: JenjangType;
+  kelas: string;
+  isActive?: boolean;
+}
+
+export interface StudentOperationResult {
+  success: boolean;
+  student?: StudentRecord;
+  error?: string;
+}
+
+export interface BulkStudentImportResult {
+  success: boolean;
+  insertedStudents: StudentRecord[];
+  failedRows: Array<{ index: number; fullName: string; reason: string }>;
+  error?: string;
+}
+
+export const mapDbStudentToStudentRecord = (row: any): StudentRecord => {
+  const gender = normalizeStudentGender(row?.gender) || 'Laki-laki';
+  const jenjang = normalizeJenjangType(row?.jenjang) || 'SRD';
+  return {
+    id: String(row?.id || ''),
+    fullName: normalizeTextWhitespace(String(row?.full_name || row?.fullName || '')),
+    gender,
+    jenjang,
+    kelas: normalizeTextWhitespace(String(row?.kelas || '')),
+    isActive: row?.is_active !== false,
+    createdAt: row?.created_at ? String(row.created_at) : new Date().toISOString(),
+    updatedAt: row?.updated_at ? String(row.updated_at) : new Date().toISOString(),
+  };
+};
+
+export async function fetchStudentsFromSupabase(
+  client: any
+): Promise<{ students: StudentRecord[]; tableMissing?: boolean; error?: string }> {
+  if (!client) {
+    return { students: [], error: 'Klien Supabase tidak tersedia.' };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('students')
+      .select('*')
+      .order('jenjang', { ascending: true })
+      .order('kelas', { ascending: true })
+      .order('full_name', { ascending: true });
+
+    if (error) {
+      if (isMissingStudentTableError(error)) {
+        return {
+          students: [],
+          tableMissing: true,
+          error: formatSupabaseStudentError(error, 'memuat data siswa'),
+        };
+      }
+      return {
+        students: [],
+        error: formatSupabaseStudentError(error, 'memuat data siswa'),
+      };
+    }
+
+    const students = (Array.isArray(data) ? data : [])
+      .map(mapDbStudentToStudentRecord)
+      .filter((s) => Boolean(s.id && s.fullName));
+
+    return { students };
+  } catch (err: any) {
+    return {
+      students: [],
+      error: formatSupabaseStudentError(err, 'memuat data siswa'),
+    };
+  }
+}
+
+export async function createStudentInSupabase(
+  client: any,
+  payload: StudentMutationPayload,
+  actorUserId?: string
+): Promise<StudentOperationResult> {
+  const sessionErr = await ensureActiveSupabaseSession(client);
+  if (sessionErr) {
+    return { success: false, error: sessionErr };
+  }
+
+  const fullName = normalizeTextWhitespace(payload.fullName);
+  const gender = normalizeStudentGender(payload.gender);
+  const jenjang = normalizeJenjangType(payload.jenjang);
+  const kelas = normalizeTextWhitespace(payload.kelas);
+
+  if (!fullName || !gender || !jenjang || !kelas) {
+    return {
+      success: false,
+      error: 'Nama Lengkap, Jenis Kelamin, Jenjang, dan Kelas wajib diisi.',
+    };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('students')
+      .insert({
+        full_name: fullName,
+        gender,
+        jenjang,
+        kelas,
+        is_active: payload.isActive !== false,
+        created_by: actorUserId && UUID_PATTERN.test(actorUserId) ? actorUserId : null,
+        updated_by: actorUserId && UUID_PATTERN.test(actorUserId) ? actorUserId : null,
+        updated_at: new Date().toISOString(),
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return {
+        success: false,
+        error: formatSupabaseStudentError(error, 'menambahkan data siswa'),
+      };
+    }
+
+    return {
+      success: true,
+      student: mapDbStudentToStudentRecord(data),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: formatSupabaseStudentError(err, 'menambahkan data siswa'),
+    };
+  }
+}
+
+export async function updateStudentInSupabase(
+  client: any,
+  studentId: string,
+  payload: StudentMutationPayload,
+  actorUserId?: string
+): Promise<StudentOperationResult> {
+  const sessionErr = await ensureActiveSupabaseSession(client);
+  if (sessionErr) {
+    return { success: false, error: sessionErr };
+  }
+
+  const cleanedId = String(studentId || '').trim();
+  if (!cleanedId || !UUID_PATTERN.test(cleanedId)) {
+    return { success: false, error: 'ID siswa tidak valid.' };
+  }
+
+  const fullName = normalizeTextWhitespace(payload.fullName);
+  const gender = normalizeStudentGender(payload.gender);
+  const jenjang = normalizeJenjangType(payload.jenjang);
+  const kelas = normalizeTextWhitespace(payload.kelas);
+
+  if (!fullName || !gender || !jenjang || !kelas) {
+    return {
+      success: false,
+      error: 'Nama Lengkap, Jenis Kelamin, Jenjang, dan Kelas wajib diisi.',
+    };
+  }
+
+  try {
+    const updateBody: Record<string, any> = {
+      full_name: fullName,
+      gender,
+      jenjang,
+      kelas,
+      updated_by: actorUserId && UUID_PATTERN.test(actorUserId) ? actorUserId : null,
+      updated_at: new Date().toISOString(),
+    };
+    if (typeof payload.isActive === 'boolean') {
+      updateBody.is_active = payload.isActive;
+    }
+
+    const { data, error } = await client
+      .from('students')
+      .update(updateBody)
+      .eq('id', cleanedId)
+      .select('*')
+      .maybeSingle();
+
+    if (error) {
+      return {
+        success: false,
+        error: formatSupabaseStudentError(error, 'memperbarui data siswa'),
+      };
+    }
+
+    if (!data) {
+      return {
+        success: false,
+        error: 'Perubahan data siswa tidak dikonfirmasi oleh database (akses ditolak atau data tidak ditemukan).',
+      };
+    }
+
+    return {
+      success: true,
+      student: mapDbStudentToStudentRecord(data),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: formatSupabaseStudentError(err, 'memperbarui data siswa'),
+    };
+  }
+}
+
+export async function toggleStudentStatusInSupabase(
+  client: any,
+  studentId: string,
+  isActive: boolean,
+  actorUserId?: string
+): Promise<StudentOperationResult> {
+  const sessionErr = await ensureActiveSupabaseSession(client);
+  if (sessionErr) {
+    return { success: false, error: sessionErr };
+  }
+
+  const cleanedId = String(studentId || '').trim();
+  if (!cleanedId || !UUID_PATTERN.test(cleanedId)) {
+    return { success: false, error: 'ID siswa tidak valid.' };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('students')
+      .update({
+        is_active: Boolean(isActive),
+        updated_by: actorUserId && UUID_PATTERN.test(actorUserId) ? actorUserId : null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', cleanedId)
+      .select('*')
+      .maybeSingle();
+
+    if (error) {
+      return {
+        success: false,
+        error: formatSupabaseStudentError(error, 'mengubah status aktif siswa'),
+      };
+    }
+
+    if (!data) {
+      return {
+        success: false,
+        error: 'Status siswa gagal diperbarui (data tidak ditemukan atau akses ditolak).',
+      };
+    }
+
+    return {
+      success: true,
+      student: mapDbStudentToStudentRecord(data),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: formatSupabaseStudentError(err, 'mengubah status aktif siswa'),
+    };
+  }
+}
+
+export async function deleteStudentInSupabase(
+  client: any,
+  studentId: string
+): Promise<{ success: boolean; deletedId?: string; error?: string }> {
+  const sessionErr = await ensureActiveSupabaseSession(client);
+  if (sessionErr) {
+    return { success: false, error: sessionErr };
+  }
+
+  const cleanedId = String(studentId || '').trim();
+  if (!cleanedId || !UUID_PATTERN.test(cleanedId)) {
+    return { success: false, error: 'ID siswa tidak valid.' };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('students')
+      .delete()
+      .eq('id', cleanedId)
+      .select('id')
+      .maybeSingle();
+
+    if (error) {
+      return {
+        success: false,
+        error: formatSupabaseStudentError(error, 'menghapus permanen data siswa'),
+      };
+    }
+
+    if (!data) {
+      return {
+        success: false,
+        error:
+          'Penghapusan permanen siswa tidak dikonfirmasi oleh database (akses ditolak atau data siswa tidak ditemukan).',
+      };
+    }
+
+    return {
+      success: true,
+      deletedId: String(data.id || cleanedId),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: formatSupabaseStudentError(err, 'menghapus permanen data siswa'),
+    };
+  }
+}
+
+export async function bulkImportStudentsToSupabase(
+  client: any,
+  rows: Array<{ fullName: string; gender: StudentGender; jenjang: JenjangType; kelas: string }>,
+  actorUserId?: string
+): Promise<BulkStudentImportResult> {
+  const sessionErr = await ensureActiveSupabaseSession(client);
+  if (sessionErr) {
+    return { success: false, insertedStudents: [], failedRows: [], error: sessionErr };
+  }
+
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return {
+      success: false,
+      insertedStudents: [],
+      failedRows: [],
+      error: 'Tidak ada baris siswa valid yang dipilih untuk disimpan.',
+    };
+  }
+
+  const actorUuid = actorUserId && UUID_PATTERN.test(actorUserId) ? actorUserId : null;
+  const nowIso = new Date().toISOString();
+
+  // Deduplikasi tambahan sebelum insert
+  const seenKeys = new Set<string>();
+  const dbRows: Array<{
+    full_name: string;
+    gender: StudentGender;
+    jenjang: JenjangType;
+    kelas: string;
+    is_active: boolean;
+    created_by: string | null;
+    updated_by: string | null;
+    updated_at: string;
+  }> = [];
+
+  for (const row of rows) {
+    const key = normalizeStudentIdentityKey(row);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    dbRows.push({
+      full_name: normalizeTextWhitespace(row.fullName),
+      gender: row.gender,
+      jenjang: row.jenjang,
+      kelas: normalizeTextWhitespace(row.kelas),
+      is_active: true,
+      created_by: actorUuid,
+      updated_by: actorUuid,
+      updated_at: nowIso,
+    });
+  }
+
+  try {
+    const { data, error } = await client
+      .from('students')
+      .insert(dbRows)
+      .select('*');
+
+    if (!error && Array.isArray(data)) {
+      return {
+        success: true,
+        insertedStudents: data.map(mapDbStudentToStudentRecord),
+        failedRows: [],
+      };
+    }
+
+    // Jika batch insert ditolak (misal 1 duplikat di database), fallback ke insert per baris agar yang valid tetap masuk
+    if (error && !isMissingStudentTableError(error) && String(error.code || '') !== '42501') {
+      const insertedStudents: StudentRecord[] = [];
+      const failedRows: Array<{ index: number; fullName: string; reason: string }> = [];
+
+      for (let i = 0; i < dbRows.length; i++) {
+        const singleRow = dbRows[i];
+        const singleRes = await client
+          .from('students')
+          .insert(singleRow)
+          .select('*')
+          .single();
+
+        if (singleRes.error || !singleRes.data) {
+          failedRows.push({
+            index: i,
+            fullName: singleRow.full_name,
+            reason: formatSupabaseStudentError(singleRes.error, 'menyimpan baris siswa'),
+          });
+        } else {
+          insertedStudents.push(mapDbStudentToStudentRecord(singleRes.data));
+        }
+      }
+
+      return {
+        success: insertedStudents.length > 0,
+        insertedStudents,
+        failedRows,
+        ...(insertedStudents.length === 0 && failedRows[0]
+          ? { error: failedRows[0].reason }
+          : {}),
+      };
+    }
+
+    return {
+      success: false,
+      insertedStudents: [],
+      failedRows: [],
+      error: formatSupabaseStudentError(error, 'mengimpor data siswa'),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      insertedStudents: [],
+      failedRows: [],
+      error: formatSupabaseStudentError(err, 'mengimpor data siswa'),
+    };
+  }
+}
+
+export const mapDbReportStudentToHistoryRecord = (
+  row: any
+): StudentIncidentHistoryRecord => {
+  const category = normalizeStudentIncidentCategory(row?.incident_category) || 'Lainnya';
+  const jenjang = normalizeJenjangType(row?.jenjang) || 'SRD';
+  const gender = normalizeStudentGender(row?.student_gender_snapshot) || 'Laki-laki';
+  return {
+    id: String(row?.id || ''),
+    reportId: String(row?.report_id || ''),
+    reportNumberSnapshot:
+      typeof row?.report_number_snapshot === 'string' && row.report_number_snapshot.trim()
+        ? row.report_number_snapshot.trim()
+        : undefined,
+    reportTitleSnapshot:
+      typeof row?.report_title_snapshot === 'string' && row.report_title_snapshot.trim()
+        ? row.report_title_snapshot.trim()
+        : undefined,
+    reportStatusSnapshot:
+      typeof row?.report_status_snapshot === 'string' && row.report_status_snapshot.trim()
+        ? row.report_status_snapshot.trim()
+        : undefined,
+    entryId: String(row?.entry_id || ''),
+    studentId: String(row?.student_id || ''),
+    studentName: normalizeTextWhitespace(String(row?.student_name_snapshot || '')),
+    gender,
+    jenjang,
+    kelas: normalizeTextWhitespace(String(row?.kelas_snapshot || '')),
+    incidentCategory: category,
+    customCategory:
+      category === 'Lainnya' && typeof row?.custom_category === 'string'
+        ? normalizeTextWhitespace(row.custom_category)
+        : undefined,
+    description: String(row?.incident_description || '').trim(),
+    incidentDate: String(row?.incident_date || '').trim(),
+    shift: typeof row?.shift === 'string' && row.shift.trim() ? row.shift.trim() : undefined,
+    reporterId: String(row?.reporter_id || ''),
+    reporterName: String(row?.reporter_name || '').trim() || 'Petugas',
+    createdAt: row?.created_at ? String(row.created_at) : new Date().toISOString(),
+  };
+};
+
+export async function fetchReportStudentIncidentsFromSupabase(
+  client: any
+): Promise<{ incidents: StudentIncidentHistoryRecord[]; tableMissing?: boolean; error?: string }> {
+  if (!client) {
+    return { incidents: [], error: 'Klien Supabase tidak tersedia.' };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('report_students')
+      .select('*')
+      .order('incident_date', { ascending: false })
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      if (isMissingStudentTableError(error)) {
+        return {
+          incidents: [],
+          tableMissing: true,
+          error: formatSupabaseStudentError(error, 'memuat riwayat kejadian siswa'),
+        };
+      }
+      return {
+        incidents: [],
+        error: formatSupabaseStudentError(error, 'memuat riwayat kejadian siswa'),
+      };
+    }
+
+    const incidents = (Array.isArray(data) ? data : [])
+      .map(mapDbReportStudentToHistoryRecord)
+      .filter((item) => Boolean(item.id && item.reportId && item.studentId));
+
+    return { incidents };
+  } catch (err: any) {
+    return {
+      incidents: [],
+      error: formatSupabaseStudentError(err, 'memuat riwayat kejadian siswa'),
+    };
+  }
+}
+
+async function fetchExistingReportStudentKeys(
+  client: any,
+  reportId: string
+): Promise<string[]> {
+  if (!client || !reportId) return [];
+  try {
+    const { data, error } = await client
+      .from('report_students')
+      .select('entry_id, student_id')
+      .eq('report_id', reportId);
+
+    if (error || !Array.isArray(data)) return [];
+    return data.map((row: any) => `${String(row.entry_id)}::${String(row.student_id)}`);
+  } catch {
+    return [];
+  }
+}
+
+async function precheckReportStudentsBeforeSave(
+  client: any,
+  entries: ReportItem['entries'],
+  existingKeys: string[]
+): Promise<string | null> {
+  const involved = getReportInvolvedStudents({ entries });
+  if (involved.length === 0) return null;
+
+  // Pastikan semua studentId berbentuk UUID valid (memastikan dipilih dari master siswa)
+  const invalidIdItem = involved.find((row) => !UUID_PATTERN.test(row.item.studentId));
+  if (invalidIdItem) {
+    return `Siswa "${invalidIdItem.item.studentName || 'Tanpa Nama'}" harus dipilih dari daftar master siswa aktif SIBAHAR.`;
+  }
+
+  try {
+    const tableCheck = await client.from('report_students').select('id').limit(0);
+    if (tableCheck.error) {
+      return formatSupabaseStudentError(tableCheck.error, 'memeriksa tabel riwayat siswa');
+    }
+
+    const existingSet = new Set(existingKeys);
+    const newlyLinkedIds = Array.from(
+      new Set(
+        involved
+          .filter(
+            (row) => !existingSet.has(`${row.entryId}::${row.item.studentId}`)
+          )
+          .map((row) => row.item.studentId)
+      )
+    );
+
+    if (newlyLinkedIds.length === 0) {
+      return null;
+    }
+
+    const { data: studentRows, error: studentErr } = await client
+      .from('students')
+      .select('id, full_name, jenjang, is_active')
+      .in('id', newlyLinkedIds);
+
+    if (studentErr) {
+      return formatSupabaseStudentError(studentErr, 'memverifikasi status aktif siswa');
+    }
+
+    const rowMap = new Map<string, any>();
+    (Array.isArray(studentRows) ? studentRows : []).forEach((row: any) => {
+      rowMap.set(String(row.id), row);
+    });
+
+    for (const row of involved) {
+      const linkKey = `${row.entryId}::${row.item.studentId}`;
+      if (existingSet.has(linkKey)) continue;
+
+      const dbStudent = rowMap.get(row.item.studentId);
+      if (!dbStudent) {
+        return `Siswa "${row.item.studentName}" tidak ditemukan atau tidak lagi dapat diakses di database.`;
+      }
+      if (dbStudent.is_active === false) {
+        return `Siswa "${dbStudent.full_name || row.item.studentName}" berstatus Tidak Aktif dan tidak dapat ditambahkan pada laporan baru.`;
+      }
+      if (String(dbStudent.jenjang || '').toUpperCase() !== row.entryJenjang) {
+        return `Jenjang siswa "${dbStudent.full_name || row.item.studentName}" (${dbStudent.jenjang}) tidak sesuai dengan jenjang entri (${row.entryJenjang}).`;
+      }
+    }
+
+    return null;
+  } catch (err: any) {
+    return formatSupabaseStudentError(err, 'memverifikasi data siswa terlibat');
+  }
+}
+
+export async function syncReportStudentsInSupabase(
+  client: any,
+  report: ReportItem
+): Promise<{ success: boolean; warning?: string }> {
+  if (!client || !report?.id) {
+    return { success: true };
+  }
+
+  const involved = getReportInvolvedStudents({ entries: report.entries });
+
+  try {
+    const { data: existingRows, error: fetchErr } = await client
+      .from('report_students')
+      .select('id, entry_id, student_id')
+      .eq('report_id', report.id);
+
+    if (fetchErr) {
+      if (isMissingStudentTableError(fetchErr) && involved.length === 0) {
+        return { success: true };
+      }
+      return {
+        success: false,
+        warning: formatSupabaseStudentError(fetchErr, 'menyinkronkan data siswa laporan'),
+      };
+    }
+
+    const existingMap = new Map<string, { id: string; entry_id: string; student_id: string }>();
+    (Array.isArray(existingRows) ? existingRows : []).forEach((row: any) => {
+      const key = `${String(row.entry_id)}::${String(row.student_id)}`;
+      existingMap.set(key, {
+        id: String(row.id),
+        entry_id: String(row.entry_id),
+        student_id: String(row.student_id),
+      });
+    });
+
+    const toUpdate: Array<{ id: string; payload: Record<string, any> }> = [];
+    const toInsert: Array<Record<string, any>> = [];
+
+    for (const row of involved) {
+      const st: ReportStudentIncident = row.item;
+      if (!st.studentId || !st.incidentCategory) continue;
+      const key = `${row.entryId}::${st.studentId}`;
+
+      const baseRow = {
+        report_id: report.id,
+        report_number_snapshot: formatReportTicketNumber(report) || null,
+        report_title_snapshot: report.title || null,
+        report_status_snapshot: report.status || 'menunggu',
+        entry_id: row.entryId,
+        student_id: st.studentId,
+        jenjang: row.entryJenjang,
+        student_name_snapshot: normalizeTextWhitespace(st.studentName),
+        student_gender_snapshot: st.gender,
+        kelas_snapshot: normalizeTextWhitespace(st.kelas),
+        incident_category: st.incidentCategory,
+        custom_category:
+          st.incidentCategory === 'Lainnya'
+            ? normalizeTextWhitespace(st.customCategory || '') || null
+            : null,
+        incident_description: String(st.description || '').trim(),
+        incident_date: report.incidentDate,
+        shift: report.shift || null,
+        reporter_id: report.userId,
+        reporter_name: report.reporterName || 'Petugas',
+        updated_at: new Date().toISOString(),
+      };
+
+      const existing = existingMap.get(key);
+      if (existing) {
+        // Snapshot identitas siswa, relasi laporan, dan jenjang bersifat immutable saat UPDATE
+        toUpdate.push({
+          id: existing.id,
+          payload: {
+            report_number_snapshot: baseRow.report_number_snapshot,
+            report_title_snapshot: baseRow.report_title_snapshot,
+            report_status_snapshot: baseRow.report_status_snapshot,
+            incident_category: baseRow.incident_category,
+            custom_category: baseRow.custom_category,
+            incident_description: baseRow.incident_description,
+            incident_date: baseRow.incident_date,
+            shift: baseRow.shift,
+            reporter_name: baseRow.reporter_name,
+            updated_at: baseRow.updated_at,
+          },
+        });
+      } else {
+        toInsert.push(baseRow);
+      }
+    }
+
+    for (const item of toUpdate) {
+      const { error: updErr } = await client
+        .from('report_students')
+        .update(item.payload)
+        .eq('id', item.id);
+      if (updErr) {
+        return {
+          success: false,
+          warning: formatSupabaseStudentError(updErr, 'memperbarui detail kejadian siswa'),
+        };
+      }
+    }
+
+    if (toInsert.length > 0) {
+      const { error: insErr } = await client
+        .from('report_students')
+        .insert(toInsert);
+      if (insErr) {
+        return {
+          success: false,
+          warning: formatSupabaseStudentError(insErr, 'menyimpan keterkaitan siswa baru'),
+        };
+      }
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    if (involved.length === 0) return { success: true };
+    return {
+      success: false,
+      warning: formatSupabaseStudentError(err, 'menyinkronkan data siswa laporan'),
+    };
+  }
+}
+
 
 

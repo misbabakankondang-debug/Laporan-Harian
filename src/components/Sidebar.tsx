@@ -7,13 +7,14 @@ import {
   Settings, 
   X,
   PhoneCall,
-  LogOut
+  LogOut,
+  GraduationCap
 } from 'lucide-react';
 import { UserProfile, USER_ROLES } from '../types/report';
 import { useAuth } from '../context/AuthContext';
 import { getUserJabatanDisplay } from '../utils/formatters';
 
-export type TabType = 'dashboard' | 'create' | 'stats' | 'history' | 'settings';
+export type TabType = 'dashboard' | 'create' | 'students' | 'stats' | 'history' | 'settings';
 
 interface SidebarProps {
   currentTab: TabType;
@@ -37,6 +38,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   helpDeskNumber = '8800 / 8801',
 }) => {
   const effectiveLogoUrl = mainLogoUrl || 'https://kitasiar.com/wp-content/uploads/2025/12/Logo-Sekolah-Rakyat.jpeg';
+  const { currentRole, logout } = useAuth();
+  const isAdmin = currentRole === 'admin';
+
   const navItems = [
     {
       id: 'dashboard' as TabType,
@@ -50,28 +54,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: FilePlus,
       numberPrefix: '1.',
     },
+    ...(isAdmin
+      ? [
+          {
+            id: 'students' as TabType,
+            label: 'Data Siswa',
+            icon: GraduationCap,
+            numberPrefix: '2.',
+          },
+        ]
+      : []),
     {
       id: 'stats' as TabType,
       label: 'Ringkasan / Statistik',
       icon: BarChart3,
-      numberPrefix: '2.',
+      numberPrefix: isAdmin ? '3.' : '2.',
     },
     {
       id: 'history' as TabType,
       label: 'Riwayat & Status',
       icon: ListFilter,
-      numberPrefix: '3.',
+      numberPrefix: isAdmin ? '4.' : '3.',
       badgeCount: activeTicketsCount,
     },
     {
       id: 'settings' as TabType,
       label: 'Pengaturan',
       icon: Settings,
-      numberPrefix: '4.',
+      numberPrefix: isAdmin ? '5.' : '4.',
     },
   ];
-
-  const { currentRole, logout } = useAuth();
 
   const handleNavClick = (tab: TabType) => {
     onSelectTab(tab);

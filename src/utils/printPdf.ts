@@ -14,6 +14,7 @@ import {
   getReporterRoleDisplayLabel,
   isImageAttachmentFile,
   MAX_CHECKLIST_EVIDENCE_PHOTOS,
+  getStudentIncidentCategoryDisplay,
 } from './formatters';
 
 function escapeHtml(value: unknown): string {
@@ -378,6 +379,53 @@ export function buildPrintReportHtml(
                 </div>
               `;
 
+          const involvedStudents = Array.isArray(entry.involvedStudents)
+            ? entry.involvedStudents
+            : [];
+          const involvedStudentsSectionHtml =
+            involvedStudents.length > 0
+              ? `
+                <div class="students-box">
+                  <div class="students-box-header">
+                    DATA SISWA YANG TERLIBAT &mdash; JENJANG ${escapeHtml(entry.jenjang || '-')} (${involvedStudents.length} Siswa)
+                  </div>
+                  <table class="students-table">
+                    <thead>
+                      <tr>
+                        <th style="width: 28px; text-align: center;">No</th>
+                        <th style="width: 24%;">Nama Siswa</th>
+                        <th style="width: 12%;">L/P</th>
+                        <th style="width: 12%;">Kelas</th>
+                        <th style="width: 18%;">Kategori</th>
+                        <th>Keterangan Kejadian</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${involvedStudents
+                        .map(
+                          (st, sIdx) => `
+                        <tr>
+                          <td style="text-align: center; font-family: monospace;">${sIdx + 1}</td>
+                          <td><strong>${escapeHtml(st.studentName || '-')}</strong></td>
+                          <td>${escapeHtml(st.gender || '-')}</td>
+                          <td>${escapeHtml(st.kelas || '-')}</td>
+                          <td>${escapeHtml(
+                            getStudentIncidentCategoryDisplay(
+                              st.incidentCategory,
+                              st.customCategory
+                            )
+                          )}</td>
+                          <td class="justify-prose">${escapeHtml(st.description || '-')}</td>
+                        </tr>
+                      `
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : '';
+
           return `
             <div class="entry-section">
               <div class="entry-header ${entryYes ? 'entry-header-alert' : ''}">
@@ -417,6 +465,7 @@ export function buildPrintReportHtml(
                 </tr>
               </table>
               ${checklistSectionHtml}
+              ${involvedStudentsSectionHtml}
             </div>
           `;
         })
@@ -817,6 +866,50 @@ export function buildPrintReportHtml(
     .desc-box-alert {
       border-color: #f59e0b;
       background-color: #fffdf5;
+    }
+    .students-box {
+      margin-top: 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      overflow: hidden;
+      background-color: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .students-box-header {
+      padding: 6px 10px;
+      background-color: #eef2ff;
+      border-bottom: 1px solid #c7d2fe;
+      font-size: 8.5pt;
+      font-weight: bold;
+      color: #1e1b4b;
+    }
+    .students-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 8.2pt;
+      line-height: 1.4;
+    }
+    .students-table th,
+    .students-table td {
+      border-bottom: 1px solid #e2e8f0;
+      border-right: 1px solid #e2e8f0;
+      padding: 5px 7px;
+      vertical-align: top;
+      text-align: left;
+    }
+    .students-table th:last-child,
+    .students-table td:last-child {
+      border-right: none;
+    }
+    .students-table thead th {
+      background-color: #f8fafc;
+      font-weight: bold;
+      color: #334155;
+      font-size: 8pt;
+    }
+    .students-table tbody tr:last-child td {
+      border-bottom: none;
     }
     .desc-header {
       font-size: 9pt;

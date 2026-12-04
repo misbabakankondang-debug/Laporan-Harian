@@ -24,6 +24,7 @@ import {
   JENJANG_OPTIONS,
   JenjangType,
   SHIFT_OPTIONS,
+  StudentRecord,
 } from '../types/report';
 import {
   formatFileSize,
@@ -42,7 +43,6 @@ import {
 } from '../utils/formatters';
 import {
   SubmitReportResult,
-  getStorageAttachmentPublicUrl,
   resolveAttachmentDisplayUrls,
   uploadAttachmentToStorage,
 } from '../lib/supabase';
@@ -54,6 +54,7 @@ import { JenjangEntryFormCard } from './JenjangEntryFormCard';
 
 interface CreateReportViewProps {
   reports: ReportItem[];
+  students?: StudentRecord[];
   userProfile: UserProfile;
   onSubmitReport: (newReport: Omit<ReportItem, 'id' | 'createdAt' | 'logs'>) => Promise<SubmitReportResult>;
   onSaveDraft: (draftData: Omit<ReportItem, 'id' | 'createdAt' | 'logs'>) => ReportItem;
@@ -67,6 +68,7 @@ const createUploadSessionKey = (): string =>
 
 export const CreateReportView: React.FC<CreateReportViewProps> = ({
   reports,
+  students = [],
   userProfile,
   onSubmitReport,
   onSaveDraft,
@@ -100,6 +102,8 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
   const [isModeBUploading, setIsModeBUploading] = useState(false);
   const [modeBUploadNotice, setModeBUploadNotice] = useState<string | null>(null);
   const [resolvedModeBUrls, setResolvedModeBUrls] = useState<Record<string, string>>({});
+  const [resolvingModeBPaths, setResolvingModeBPaths] = useState<Record<string, boolean>>({});
+  const [failedModeBPaths, setFailedModeBPaths] = useState<Record<string, boolean>>({});
 
   // Penanggung Jawab otomatis terisi dari akun profil pengguna yang sedang login
   const picName = userProfile.name;
@@ -109,6 +113,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
   // Feedback states
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedReport, setSubmittedReport] = useState<ReportItem | null>(null);
+  const [submittedWarning, setSubmittedWarning] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [showDraftModal, setShowDraftModal] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -119,19 +124,70 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
 
   useEffect(() => {
     const missingPaths = attachments.filter(
-      (att) => att.storagePath && !resolvedModeBUrls[att.storagePath]
+      (att) =>
+        att.storagePath &&
+        !resolvedModeBUrls[att.storagePath] &&
+        !resolvingModeBPaths[att.storagePath] &&
+        !failedModeBPaths[att.storagePath]
     );
     if (missingPaths.length === 0) return;
 
+    const targetPaths = Array.from(
+      new Set(missingPaths.map((att) => String(att.storagePath || '').trim()).filter(Boolean))
+    );
+    if (targetPaths.length === 0) return;
+
     let cancelled = false;
-    void resolveAttachmentDisplayUrls(missingPaths, 3600).then((urls) => {
-      if (cancelled || Object.keys(urls).length === 0) return;
-      setResolvedModeBUrls((prev) => ({ ...prev, ...urls }));
+    setResolvingModeBPaths((prev) => {
+      const next = { ...prev };
+      targetPaths.forEach((p) => {
+        next[p] = true;
+      });
+      return next;
     });
+
+    void resolveAttachmentDisplayUrls(missingPaths, 3600)
+      .then((urls) => {
+        if (cancelled) return;
+        if (Object.keys(urls).length > 0) {
+          setResolvedModeBUrls((prev) => ({ ...prev, ...urls }));
+        }
+        const unresolved = targetPaths.filter((p) => !urls[p]);
+        if (unresolved.length > 0) {
+          setFailedModeBPaths((prev) => {
+            const next = { ...prev };
+            unresolved.forEach((p) => {
+              next[p] = true;
+            });
+            return next;
+          });
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFailedModeBPaths((prev) => {
+          const next = { ...prev };
+          targetPaths.forEach((p) => {
+            next[p] = true;
+          });
+          return next;
+        });
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setResolvingModeBPaths((prev) => {
+          const next = { ...prev };
+          targetPaths.forEach((p) => {
+            delete next[p];
+          });
+          return next;
+        });
+      });
+
     return () => {
       cancelled = true;
     };
-  }, [attachments, resolvedModeBUrls]);
+  }, [attachments, resolvedModeBUrls, resolvingModeBPaths, failedModeBPaths]);
 
   const isAnyEntryPhotoUploading = Object.values(uploadingEntries).some(Boolean);
   const isAnyPhotoUploading = isAnyEntryPhotoUploading || isModeBUploading;
@@ -356,6 +412,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
 
     setSubmitError(null);
     setSubmittedReport(null);
+    setSubmittedWarning(null);
     setIsSubmitting(true);
 
     try {
@@ -397,6 +454,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
       }
 
       setSubmittedReport(result.report);
+      setSubmittedWarning(result.warning || null);
       resetForm();
     } catch (err: any) {
       setSubmitError(err?.message || 'Terjadi kesalahan saat menyimpan laporan ke Supabase.');
@@ -425,7 +483,8 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
             q.answer === 'tidak' ||
             Boolean(q.description?.trim()) ||
             (Array.isArray(q.attachments) && q.attachments.length > 0)
-        )
+        ) ||
+        (Array.isArray(e.involvedStudents) && e.involvedStudents.length > 0)
     );
 
     if (!title.trim() && !shift.trim() && !hasAnyEntryInput) {
@@ -498,6 +557,8 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
     setModeBUploadNotice(null);
     setIsModeBUploading(false);
     setResolvedModeBUrls({});
+    setResolvingModeBPaths({});
+    setFailedModeBPaths({});
     setReporterSignature('');
     setEditingDraftId(null);
     setUploadSessionKey(createUploadSessionKey());
@@ -680,6 +741,11 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
               <p className="text-[11px] text-emerald-700 mt-1">
                 Laporan utama beserta seluruh rincian jenjang telah tersimpan di Supabase &amp; satu pemberitahuan resmi telah diteruskan ke Kepala Sekolah.
               </p>
+              {submittedWarning && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1.5">
+                  Catatan sinkronisasi siswa: {submittedWarning}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
@@ -757,6 +823,9 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
                       handleEntryChange(primaryEntry.id, {
                         ...primaryEntry,
                         jenjang: opt,
+                        involvedStudents: (primaryEntry.involvedStudents || []).filter(
+                          (s) => s.jenjang === opt
+                        ),
                       })
                     }
                     className={`py-2.5 px-4 rounded-lg text-sm font-bold border transition cursor-pointer ${
@@ -891,6 +960,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
                   index={idx}
                   totalEntries={entries.length}
                   usedJenjangsByOthers={others}
+                  students={students}
                   errors={entryErrors[entry.id]}
                   hideTopJenjangSelector={idx === 0}
                   uploadContextId={editingDraftId || uploadSessionKey}
@@ -1039,16 +1109,18 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {attachments.map((file) => {
-                    const resolvedUrl =
-                      (file.storagePath
-                        ? resolvedModeBUrls[file.storagePath] ||
-                          getStorageAttachmentPublicUrl(file.storagePath)
-                        : '') ||
-                      file.url ||
-                      file.dataUrl;
+                    const resolvedUrl = file.storagePath
+                      ? resolvedModeBUrls[file.storagePath] || ''
+                      : file.url || file.dataUrl;
                     const safePreviewSrc = isImageAttachmentFile(file)
                       ? sanitizeImageUrl(resolvedUrl)
                       : null;
+                    const isLoadingSigned = Boolean(
+                      file.storagePath && resolvingModeBPaths[file.storagePath]
+                    );
+                    const isFailedSigned = Boolean(
+                      file.storagePath && failedModeBPaths[file.storagePath]
+                    );
                     return (
                     <div
                       key={file.id}
@@ -1059,8 +1131,25 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
                           <img
                             src={safePreviewSrc}
                             alt={file.name}
+                            onError={() => {
+                              if (file.storagePath) {
+                                const path = file.storagePath;
+                                setResolvedModeBUrls((prev) => {
+                                  if (!(path in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[path];
+                                  return next;
+                                });
+                                setFailedModeBPaths((prev) => ({
+                                  ...prev,
+                                  [path]: true,
+                                }));
+                              }
+                            }}
                             className="w-8 h-8 rounded object-cover border border-slate-200 shrink-0"
                           />
+                        ) : isImageAttachmentFile(file) && isLoadingSigned ? (
+                          <Loader2 className="w-5 h-5 text-indigo-500 animate-spin shrink-0" />
                         ) : isImageAttachmentFile(file) ? (
                           <ImageIcon className="w-5 h-5 text-indigo-500 shrink-0" />
                         ) : (
@@ -1076,6 +1165,19 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
                               ? ` (dari ${formatFileSize(file.originalSize)})`
                               : ''}
                           </p>
+                          {!safePreviewSrc && isImageAttachmentFile(file) && file.storagePath && (
+                            <p
+                              className={`text-[10.5px] ${
+                                isLoadingSigned ? 'text-slate-500' : 'text-rose-600'
+                              }`}
+                            >
+                              {isLoadingSigned
+                                ? 'Memuat Signed URL foto...'
+                                : isFailedSigned
+                                  ? 'Signed URL foto gagal dimuat'
+                                  : 'Signed URL foto tidak tersedia'}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <button

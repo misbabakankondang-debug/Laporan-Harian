@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Sidebar, TabType } from './components/Sidebar';
 import { Header } from './components/Header';
 import { MainDashboardView } from './components/MainDashboardView';
 import { CreateReportView } from './components/CreateReportView';
+import { StudentManagementView } from './components/StudentManagementView';
 import { SummaryStatsView } from './components/SummaryStatsView';
 import { HistoryTrackingView } from './components/HistoryTrackingView';
 import { ReportDetailModal } from './components/ReportDetailModal';
@@ -15,7 +16,9 @@ import {
   AppSettings, 
   NotificationItem, 
   ReportStatus,
-  USER_ROLES
+  USER_ROLES,
+  StudentRecord,
+  StudentIncidentHistoryRecord
 } from './types/report';
 import { 
   initialReports, 
@@ -39,6 +42,9 @@ import {
   deleteReportsInSupabase,
   resolveReportForNotification,
   normalizeReportUserRole,
+  fetchStudentsFromSupabase,
+  fetchReportStudentIncidentsFromSupabase,
+  mapDbStudentToStudentRecord,
   SubmitReportResult,
   DeleteReportResult,
   DeleteReportsBulkResult
@@ -56,6 +62,11 @@ function SIBAHARAppContent() {
   } = useAuth();
 
   const [reports, setReports] = useState<ReportItem[]>([]);
+  const [students, setStudents] = useState<StudentRecord[]>([]);
+  const [studentsTableMissing, setStudentsTableMissing] = useState(false);
+  const [studentsLoadError, setStudentsLoadError] = useState('');
+  const [reportStudentIncidents, setReportStudentIncidents] = useState<StudentIncidentHistoryRecord[]>([]);
+  const [reportStudentsTableMissing, setReportStudentsTableMissing] = useState(false);
 
   const [appSettings, setAppSettings] = useState<AppSettings>(() => {
     try {
@@ -92,6 +103,25 @@ function SIBAHARAppContent() {
   const [isLoadingNotifReport, setIsLoadingNotifReport] = useState(false);
   const [isOpenMobileSidebar, setIsOpenMobileSidebar] = useState(false);
 
+  const refreshStudentsData = useCallback(async () => {
+    const client = getSupabaseClient();
+    if (!client) return;
+    const res = await fetchStudentsFromSupabase(client);
+    setStudents(res.students);
+    setStudentsTableMissing(Boolean(res.tableMissing));
+    setStudentsLoadError(res.error || '');
+  }, []);
+
+  const refreshReportStudentIncidents = useCallback(async () => {
+    const client = getSupabaseClient();
+    if (!client) return;
+    const res = await fetchReportStudentIncidentsFromSupabase(client);
+    setReportStudentsTableMissing(Boolean(res.tableMissing));
+    if (!res.error) {
+      setReportStudentIncidents(res.incidents);
+    }
+  }, []);
+
   // Sync with localStorage only while authenticated
   useEffect(() => {
     if (!isLoggedIn) return;
@@ -114,6 +144,11 @@ function SIBAHARAppContent() {
     if (isAuthLoading) return;
     if (!isLoggedIn) {
       setReports([]);
+      setStudents([]);
+      setStudentsTableMissing(false);
+      setStudentsLoadError('');
+      setReportStudentIncidents([]);
+      setReportStudentsTableMissing(false);
       setNotifications([]);
       setSelectedReportForDetail(null);
       setNotificationOpenError(null);
@@ -132,6 +167,13 @@ function SIBAHARAppContent() {
       } catch {}
     }
   }, [isAuthLoading, isLoggedIn]);
+
+  // Cegah pengguna non-Admin mengakses tab Data Siswa secara langsung
+  useEffect(() => {
+    if (currentTab === 'students' && currentRole !== 'admin') {
+      setCurrentTab('dashboard');
+    }
+  }, [currentTab, currentRole]);
 
   // Sync reports & notifications with Supabase Database (HANYA setelah autentikasi Supabase terverifikasi)
   useEffect(() => {
@@ -178,6 +220,8 @@ function SIBAHARAppContent() {
 
     void fetchSupabaseReports();
     void fetchInitialNotifications();
+    void refreshStudentsData();
+    void refreshReportStudentIncidents();
 
     // Supabase Realtime Channel
     const channel = client
@@ -201,6 +245,44 @@ function SIBAHARAppContent() {
             const deletedId = payload.old.id;
             setReports((prev) => prev.filter((r) => r.id !== deletedId));
           }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'students' },
+        (payload: any) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const mappedStudent = mapDbStudentToStudentRecord(payload.new);
+            if (currentRole !== 'admin' && !mappedStudent.isActive) return;
+            setStudents((prev) => {
+              if (prev.some((s) => s.id === mappedStudent.id)) return prev;
+              return [...prev, mappedStudent];
+            });
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const mappedStudent = mapDbStudentToStudentRecord(payload.new);
+            if (currentRole !== 'admin' && !mappedStudent.isActive) {
+              setStudents((prev) => prev.filter((s) => s.id !== mappedStudent.id));
+            } else {
+              setStudents((prev) =>
+                prev.some((s) => s.id === mappedStudent.id)
+                  ? prev.map((s) => (s.id === mappedStudent.id ? mappedStudent : s))
+                  : [...prev, mappedStudent]
+              );
+            }
+          } else if (payload.eventType === 'DELETE' && payload.old) {
+            const deletedId = String(payload.old.id || '');
+            if (deletedId) {
+              setStudents((prev) => prev.filter((s) => s.id !== deletedId));
+            }
+            void refreshReportStudentIncidents();
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'report_students' },
+        () => {
+          void refreshReportStudentIncidents();
         }
       )
       .on(
@@ -241,7 +323,15 @@ function SIBAHARAppContent() {
       isMounted = false;
       client.removeChannel(channel);
     };
-  }, [isAuthLoading, isLoggedIn, isSupabaseConnected, currentUser.id, currentRole]);
+  }, [
+    isAuthLoading,
+    isLoggedIn,
+    isSupabaseConnected,
+    currentUser.id,
+    currentRole,
+    refreshStudentsData,
+    refreshReportStudentIncidents,
+  ]);
 
   // Keep selectedReportForDetail in sync with updated report items
   useEffect(() => {
@@ -275,6 +365,7 @@ function SIBAHARAppContent() {
         ? prev.map((r) => (r.id === savedReport.id ? savedReport : r))
         : [savedReport, ...prev]
     );
+    void refreshReportStudentIncidents();
 
     // Notifikasi resmi Kepala Sekolah dihasilkan oleh trigger DB on_report_inserted pada public.notifications.
     // Untuk akun non-Kepala Sekolah pengirim, tampilkan konfirmasi in-memory hanya setelah INSERT sukses.
@@ -315,6 +406,7 @@ function SIBAHARAppContent() {
     return {
       success: true,
       report: savedReport,
+      ...(result.warning ? { warning: result.warning } : {}),
     };
   };
 
@@ -390,6 +482,7 @@ function SIBAHARAppContent() {
     setReports((prev) =>
       prev.map((r) => (r.id === confirmedReport.id ? confirmedReport : r))
     );
+    void refreshReportStudentIncidents();
     if (selectedReportForDetail?.id === confirmedReport.id) {
       setSelectedReportForDetail(confirmedReport);
     }
@@ -418,6 +511,7 @@ function SIBAHARAppContent() {
     return {
       success: true,
       report: confirmedReport,
+      ...(result.warning ? { warning: result.warning } : {}),
     };
   };
 
@@ -457,6 +551,7 @@ function SIBAHARAppContent() {
       } catch {}
       return updated;
     });
+    void refreshReportStudentIncidents();
     if (selectedReportForDetail?.id === reportId) {
       setSelectedReportForDetail(null);
     }
@@ -524,6 +619,7 @@ function SIBAHARAppContent() {
       } catch {}
       return updated;
     });
+    void refreshReportStudentIncidents();
 
     if (selectedReportForDetail && confirmedSet.has(selectedReportForDetail.id)) {
       setSelectedReportForDetail(null);
@@ -594,6 +690,7 @@ function SIBAHARAppContent() {
         ? prev.map((r) => (r.id === confirmedReport.id ? confirmedReport : r))
         : [confirmedReport, ...prev]
     );
+    void refreshReportStudentIncidents();
     if (selectedReportForDetail?.id === confirmedReport.id) {
       setSelectedReportForDetail(confirmedReport);
     }
@@ -964,6 +1061,9 @@ function SIBAHARAppContent() {
           {currentTab === 'dashboard' && (
             <MainDashboardView
               reports={reports}
+              students={students}
+              reportStudentIncidents={reportStudentIncidents}
+              reportStudentsTableMissing={reportStudentsTableMissing}
               userProfile={currentUser}
               appSettings={appSettings}
               onNavigateToTab={(tab) => {
@@ -980,6 +1080,7 @@ function SIBAHARAppContent() {
           {currentTab === 'create' && (
             <CreateReportView
               reports={reports}
+              students={students}
               userProfile={currentUser}
               onSubmitReport={handleSubmitReport}
               onSaveDraft={handleSaveDraft}
@@ -995,6 +1096,21 @@ function SIBAHARAppContent() {
             />
           )}
 
+          {currentTab === 'students' && currentRole === 'admin' && (
+            <StudentManagementView
+              currentUser={currentUser}
+              students={students}
+              onStudentsChanged={async () => {
+                await Promise.all([
+                  refreshStudentsData(),
+                  refreshReportStudentIncidents(),
+                ]);
+              }}
+              tableMissing={studentsTableMissing}
+              loadError={studentsLoadError}
+            />
+          )}
+
           {currentTab === 'stats' && (
             <SummaryStatsView
               reports={roleFilteredReports}
@@ -1006,6 +1122,7 @@ function SIBAHARAppContent() {
           {currentTab === 'history' && (
             <HistoryTrackingView
               reports={roleFilteredReports}
+              students={students}
               onViewReportDetail={(report) => setSelectedReportForDetail(report)}
               onNavigateToCreate={() => setCurrentTab('create')}
               onEditReport={handleEditReport}

@@ -24,7 +24,9 @@ import {
   ReportEntryMode,
   ReportJenjangEntry,
   ReportPriority,
+  StudentRecord,
 } from '../types/report';
+import { StudentInvolvementSection } from './StudentInvolvementSection';
 import {
   EntryValidationErrors,
   MAX_CHECKLIST_EVIDENCE_PHOTOS,
@@ -37,7 +39,6 @@ import {
 } from '../utils/formatters';
 import { compressEvidenceImage } from '../utils/imageCompression';
 import {
-  getStorageAttachmentPublicUrl,
   resolveAttachmentDisplayUrls,
   uploadAttachmentToStorage,
 } from '../lib/supabase';
@@ -48,6 +49,7 @@ interface JenjangEntryFormCardProps {
   index: number;
   totalEntries: number;
   usedJenjangsByOthers: JenjangType[];
+  students?: StudentRecord[];
   errors?: EntryValidationErrors;
   hideTopJenjangSelector?: boolean;
   uploadContextId?: string;
@@ -62,6 +64,7 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
   index,
   totalEntries,
   usedJenjangsByOthers,
+  students = [],
   errors,
   hideTopJenjangSelector = false,
   uploadContextId = 'pending',
@@ -93,6 +96,8 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
   const [photoErrors, setPhotoErrors] = useState<Record<number, string>>({});
   const [photoNotices, setPhotoNotices] = useState<Record<number, string>>({});
   const [resolvedStorageUrls, setResolvedStorageUrls] = useState<Record<string, string>>({});
+  const [resolvingStoragePaths, setResolvingStoragePaths] = useState<Record<string, boolean>>({});
+  const [failedStoragePaths, setFailedStoragePaths] = useState<Record<string, boolean>>({});
   const [previewPhoto, setPreviewPhoto] = useState<{
     url: string;
     name: string;
@@ -104,19 +109,70 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
       Array.isArray(q.attachments) ? q.attachments : []
     );
     const missingPaths = allPhotos.filter(
-      (att) => att.storagePath && !resolvedStorageUrls[att.storagePath]
+      (att) =>
+        att.storagePath &&
+        !resolvedStorageUrls[att.storagePath] &&
+        !resolvingStoragePaths[att.storagePath] &&
+        !failedStoragePaths[att.storagePath]
     );
     if (missingPaths.length === 0) return;
 
+    const targetPaths = Array.from(
+      new Set(missingPaths.map((att) => String(att.storagePath || '').trim()).filter(Boolean))
+    );
+    if (targetPaths.length === 0) return;
+
     let cancelled = false;
-    void resolveAttachmentDisplayUrls(missingPaths, 3600).then((urls) => {
-      if (cancelled || Object.keys(urls).length === 0) return;
-      setResolvedStorageUrls((prev) => ({ ...prev, ...urls }));
+    setResolvingStoragePaths((prev) => {
+      const next = { ...prev };
+      targetPaths.forEach((p) => {
+        next[p] = true;
+      });
+      return next;
     });
+
+    void resolveAttachmentDisplayUrls(missingPaths, 3600)
+      .then((urls) => {
+        if (cancelled) return;
+        if (Object.keys(urls).length > 0) {
+          setResolvedStorageUrls((prev) => ({ ...prev, ...urls }));
+        }
+        const unresolved = targetPaths.filter((p) => !urls[p]);
+        if (unresolved.length > 0) {
+          setFailedStoragePaths((prev) => {
+            const next = { ...prev };
+            unresolved.forEach((p) => {
+              next[p] = true;
+            });
+            return next;
+          });
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFailedStoragePaths((prev) => {
+          const next = { ...prev };
+          targetPaths.forEach((p) => {
+            next[p] = true;
+          });
+          return next;
+        });
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setResolvingStoragePaths((prev) => {
+          const next = { ...prev };
+          targetPaths.forEach((p) => {
+            delete next[p];
+          });
+          return next;
+        });
+      });
+
     return () => {
       cancelled = true;
     };
-  }, [checklistAnswers, resolvedStorageUrls]);
+  }, [checklistAnswers, resolvedStorageUrls, resolvingStoragePaths, failedStoragePaths]);
 
   const isAnyUploading = Object.values(uploadingQuestions).some(Boolean);
   useEffect(() => {
@@ -133,6 +189,18 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
     field: K,
     value: ReportJenjangEntry[K]
   ) => {
+    if (field === 'jenjang') {
+      const nextJenjang = value as JenjangType | '';
+      const filteredStudents = (entry.involvedStudents || []).filter(
+        (s) => nextJenjang && s.jenjang === nextJenjang
+      );
+      onChange({
+        ...entry,
+        jenjang: nextJenjang,
+        involvedStudents: filteredStudents,
+      });
+      return;
+    }
     onChange({
       ...entry,
       [field]: value,
@@ -391,7 +459,9 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
         errors.checklistDescriptions ||
         errors.checklistAttachments ||
         (errors.missingYesDescriptionIndices && errors.missingYesDescriptionIndices.length > 0) ||
-        errors.incidentDescription)
+        errors.incidentDescription ||
+        errors.involvedStudentsSummary ||
+        (errors.involvedStudentErrors && Object.keys(errors.involvedStudentErrors).length > 0))
   );
 
   return (
@@ -898,14 +968,16 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
                           {photos.length > 0 && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                               {photos.map((photo, pIdx) => {
-                                const resolvedUrl =
-                                  (photo.storagePath
-                                    ? resolvedStorageUrls[photo.storagePath] ||
-                                      getStorageAttachmentPublicUrl(photo.storagePath)
-                                    : '') ||
-                                  photo.url ||
-                                  photo.dataUrl;
+                                const resolvedUrl = photo.storagePath
+                                  ? resolvedStorageUrls[photo.storagePath] || ''
+                                  : photo.url || photo.dataUrl;
                                 const safeUrl = sanitizeImageUrl(resolvedUrl);
+                                const isLoadingSigned = Boolean(
+                                  photo.storagePath && resolvingStoragePaths[photo.storagePath]
+                                );
+                                const isFailedSigned = Boolean(
+                                  photo.storagePath && failedStoragePaths[photo.storagePath]
+                                );
                                 return (
                                   <div
                                     key={photo.id}
@@ -917,6 +989,21 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
                                           src={safeUrl}
                                           alt={`Eviden No.${item.questionIndex} Foto ${pIdx + 1}`}
                                           className="max-h-full max-w-full object-contain cursor-pointer"
+                                          onError={() => {
+                                            if (photo.storagePath) {
+                                              const path = photo.storagePath;
+                                              setResolvedStorageUrls((prev) => {
+                                                if (!(path in prev)) return prev;
+                                                const next = { ...prev };
+                                                delete next[path];
+                                                return next;
+                                              });
+                                              setFailedStoragePaths((prev) => ({
+                                                ...prev,
+                                                [path]: true,
+                                              }));
+                                            }
+                                          }}
                                           onClick={() =>
                                             setPreviewPhoto({
                                               url: safeUrl,
@@ -925,9 +1012,16 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
                                             })
                                           }
                                         />
+                                      ) : isLoadingSigned ? (
+                                        <span className="text-[11px] text-slate-500 flex items-center gap-1.5 px-2 text-center">
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                          <span>Memuat Signed URL foto...</span>
+                                        </span>
                                       ) : (
-                                        <span className="text-[11px] text-slate-400">
-                                          Preview tidak tersedia
+                                        <span className="text-[11px] text-rose-600 px-2 text-center">
+                                          {photo.storagePath && isFailedSigned
+                                            ? 'Signed URL foto gagal dimuat'
+                                            : 'Preview tidak tersedia'}
                                         </span>
                                       )}
                                       {safeUrl && (
@@ -1071,6 +1165,20 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
             )}
           </div>
         )}
+
+        {/* DATA SISWA YANG TERLIBAT (OPSIONAL · TERSEDIA PADA MODE A MAUPUN MODE B) */}
+        <StudentInvolvementSection
+          entryJenjang={entry.jenjang}
+          involvedStudents={Array.isArray(entry.involvedStudents) ? entry.involvedStudents : []}
+          students={students}
+          errors={errors}
+          onChange={(nextStudents) =>
+            onChange({
+              ...entry,
+              involvedStudents: nextStudents,
+            })
+          }
+        />
       </div>
 
       {/* Modal Preview Perbesar Foto Sebelum Simpan */}
