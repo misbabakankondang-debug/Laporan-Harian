@@ -389,11 +389,13 @@ export function createDefaultChecklistAnswers(): ChecklistItemResponse[] {
     answer: '',
     description: '',
     attachments: [],
+    involvedStudents: [],
   }));
 }
 
 export function normalizeChecklistAnswers(
-  rawAnswers?: ChecklistItemResponse[]
+  rawAnswers?: ChecklistItemResponse[],
+  fallbackJenjang?: JenjangType | ''
 ): ChecklistItemResponse[] {
   const byIndex = new Map<number, ChecklistItemResponse>();
   if (Array.isArray(rawAnswers)) {
@@ -406,12 +408,22 @@ export function normalizeChecklistAnswers(
             .map((att, attIdx) => normalizeChecklistAttachment(att, attIdx))
             .filter((att): att is AttachmentFile => Boolean(att))
         : [];
+      const rawStudents = Array.isArray(item?.involvedStudents)
+        ? item.involvedStudents
+            .map((st: any) => normalizeReportStudentIncident(st, fallbackJenjang))
+            .filter((st: ReportStudentIncident | null): st is ReportStudentIncident => Boolean(st))
+            .map((st) => ({
+              ...st,
+              questionIndex: qIndex,
+            }))
+        : [];
       byIndex.set(qIndex, {
         questionIndex: qIndex,
         question: CHECKLIST_QUESTIONS[qIndex - 1] || item?.question || `Pertanyaan ${qIndex}`,
         answer: ans,
         description: ans === 'tidak' ? '' : rawDesc,
-        attachments: ans === 'tidak' ? [] : rawAtts,
+        attachments: rawAtts,
+        involvedStudents: rawStudents,
       });
     });
   }
@@ -426,6 +438,7 @@ export function normalizeChecklistAnswers(
         answer: '',
         description: '',
         attachments: [],
+        involvedStudents: [],
       }
     );
   });
@@ -564,20 +577,80 @@ export function normalizeReportStudentIncident(
     ...(typeof raw.isStudentActiveAtSelection === 'boolean'
       ? { isStudentActiveAtSelection: raw.isStudentActiveAtSelection }
       : {}),
+    ...(Number.isFinite(Number(raw.questionIndex)) && Number(raw.questionIndex) > 0
+      ? { questionIndex: Number(raw.questionIndex) }
+      : {}),
+    ...(typeof raw.questionEntryId === 'string' && raw.questionEntryId.trim()
+      ? { questionEntryId: raw.questionEntryId.trim() }
+      : {}),
   };
+}
+
+export interface ExtractedReportStudentLink {
+  entryId: string;
+  entryJenjang: JenjangType | '';
+  questionIndex?: number;
+  item: ReportStudentIncident;
+}
+
+export function getEntryInvolvedStudentsCount(
+  entry: Pick<ReportJenjangEntry, 'mode' | 'checklistAnswers' | 'involvedStudents'>
+): number {
+  const entryLevelCount = Array.isArray(entry?.involvedStudents)
+    ? entry.involvedStudents.filter((st) => Boolean(st?.studentId)).length
+    : 0;
+  if (entry?.mode === 'checklist') {
+    const perQuestionCount = Array.isArray(entry.checklistAnswers)
+      ? entry.checklistAnswers.reduce((acc, q) => {
+          if (q?.answer !== 'ya' || !Array.isArray(q.involvedStudents)) return acc;
+          return acc + q.involvedStudents.filter((st) => Boolean(st?.studentId)).length;
+        }, 0)
+      : 0;
+    return perQuestionCount + entryLevelCount;
+  }
+  return entryLevelCount;
 }
 
 export function getReportInvolvedStudents(
   report: Pick<ReportItem, 'entries'>
-): Array<{ entryId: string; entryJenjang: JenjangType | ''; item: ReportStudentIncident }> {
+): ExtractedReportStudentLink[] {
   if (!Array.isArray(report?.entries) || report.entries.length === 0) return [];
-  const results: Array<{
-    entryId: string;
-    entryJenjang: JenjangType | '';
-    item: ReportStudentIncident;
-  }> = [];
+  const results: ExtractedReportStudentLink[] = [];
 
   for (const entry of report.entries) {
+    if (entry.mode === 'checklist') {
+      const answers = Array.isArray(entry.checklistAnswers) ? entry.checklistAnswers : [];
+      for (const q of answers) {
+        if (q?.answer !== 'ya') continue;
+        const qList = Array.isArray(q.involvedStudents) ? q.involvedStudents : [];
+        for (const st of qList) {
+          if (!st || !st.studentId) continue;
+          results.push({
+            entryId: entry.id,
+            entryJenjang: entry.jenjang || '',
+            questionIndex: q.questionIndex,
+            item: {
+              ...st,
+              questionIndex: q.questionIndex,
+              questionEntryId: st.questionEntryId || `${entry.id}::q${q.questionIndex}`,
+            },
+          });
+        }
+      }
+      // Kompatibilitas laporan Mode A lama yang menyimpan siswa di tingkat entry (mis. semua jawaban TIDAK)
+      const legacyList = Array.isArray(entry?.involvedStudents) ? entry.involvedStudents : [];
+      for (const st of legacyList) {
+        if (!st || !st.studentId) continue;
+        results.push({
+          entryId: entry.id,
+          entryJenjang: entry.jenjang || '',
+          questionIndex: 0,
+          item: st,
+        });
+      }
+      continue;
+    }
+
     const list = Array.isArray(entry?.involvedStudents) ? entry.involvedStudents : [];
     for (const st of list) {
       if (!st || !st.studentId) continue;
@@ -619,15 +692,15 @@ export function createEmptyJenjangEntry(jenjang: JenjangType | '' = ''): ReportJ
 
 export function normalizeJenjangEntry(raw: any, index = 0): ReportJenjangEntry {
   const mode = raw?.mode === 'other' ? 'other' : 'checklist';
-  const checklistAnswers = normalizeChecklistAnswers(raw?.checklistAnswers);
-  const hasYesAnswer =
-    mode === 'checklist' && checklistAnswers.some((item) => item.answer === 'ya');
-  const dormitoryTypes = normalizeDormitoryTypes(raw?.dormitoryTypes, raw?.dormitoryType);
-  const dormitoryType = formatDormitoryTypesLabel(dormitoryTypes, raw?.dormitoryType);
   const entryJenjang: JenjangType | '' =
     raw?.jenjang === 'SRD' || raw?.jenjang === 'SRMP' || raw?.jenjang === 'SRMA'
       ? raw.jenjang
       : '';
+  const checklistAnswers = normalizeChecklistAnswers(raw?.checklistAnswers, entryJenjang);
+  const hasYesAnswer =
+    mode === 'checklist' && checklistAnswers.some((item) => item.answer === 'ya');
+  const dormitoryTypes = normalizeDormitoryTypes(raw?.dormitoryTypes, raw?.dormitoryType);
+  const dormitoryType = formatDormitoryTypesLabel(dormitoryTypes, raw?.dormitoryType);
   const involvedStudents = Array.isArray(raw?.involvedStudents)
     ? raw.involvedStudents
         .map((st: any) => normalizeReportStudentIncident(st, entryJenjang))
@@ -683,9 +756,72 @@ export interface EntryValidationErrors {
   missingYesDescriptionIndices?: number[];
   yesDescriptionErrors?: Record<number, string>;
   yesAttachmentErrors?: Record<number, string>;
+  yesInvolvedStudentErrors?: Record<number, Record<number, StudentIncidentRowError>>;
+  yesInvolvedStudentsSummaries?: Record<number, string>;
   incidentDescription?: string;
   involvedStudentsSummary?: string;
   involvedStudentErrors?: Record<number, StudentIncidentRowError>;
+}
+
+function validateInvolvedStudentList(
+  involvedList: ReportStudentIncident[],
+  entryJenjang: JenjangType | ''
+): {
+  studentErrors: Record<number, StudentIncidentRowError>;
+  summary?: string;
+} {
+  const studentErrors: Record<number, StudentIncidentRowError> = {};
+  if (involvedList.length === 0) {
+    return { studentErrors };
+  }
+
+  const seenStudentIds = new Set<string>();
+  involvedList.forEach((st, stIdx) => {
+    const rowErr: StudentIncidentRowError = {};
+    const sid = String(st?.studentId || '').trim();
+    if (!sid) {
+      rowErr.studentId = 'Nama siswa wajib dipilih dari daftar master siswa aktif.';
+    } else if (seenStudentIds.has(sid)) {
+      rowErr.studentId = 'Siswa yang sama tidak boleh ditambahkan dua kali pada bagian ini.';
+    } else {
+      seenStudentIds.add(sid);
+      if (entryJenjang && st.jenjang && st.jenjang !== entryJenjang) {
+        rowErr.studentId = `Jenjang siswa (${st.jenjang}) harus sesuai dengan jenjang entri (${entryJenjang}).`;
+      }
+    }
+
+    const cat = normalizeStudentIncidentCategory(st?.incidentCategory);
+    if (!cat || !STUDENT_INCIDENT_CATEGORY_OPTIONS.includes(cat)) {
+      rowErr.incidentCategory = 'Kategori kejadian siswa wajib dipilih.';
+    } else if (cat === 'Lainnya' && !normalizeTextWhitespace(st?.customCategory)) {
+      rowErr.customCategory = 'Kategori manual siswa wajib diisi saat memilih "Lainnya".';
+    }
+
+    if (!String(st?.description || '').trim()) {
+      rowErr.description = 'Keterangan kejadian untuk siswa ini wajib diisi.';
+    }
+
+    if (Object.keys(rowErr).length > 0) {
+      studentErrors[stIdx] = rowErr;
+    }
+  });
+
+  if (Object.keys(studentErrors).length > 0) {
+    const firstRowIdx = Number(Object.keys(studentErrors)[0]);
+    const firstRowErr = studentErrors[firstRowIdx];
+    const firstDetail =
+      firstRowErr.studentId ||
+      firstRowErr.incidentCategory ||
+      firstRowErr.customCategory ||
+      firstRowErr.description ||
+      'Data siswa terlibat belum lengkap.';
+    return {
+      studentErrors,
+      summary: `Periksa isian Data Siswa yang Terlibat baris #${firstRowIdx + 1}: ${firstDetail}`,
+    };
+  }
+
+  return { studentErrors };
 }
 
 export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
@@ -735,7 +871,7 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
     }
 
     if (entry.mode === 'checklist') {
-      const normalizedAnswers = normalizeChecklistAnswers(entry.checklistAnswers);
+      const normalizedAnswers = normalizeChecklistAnswers(entry.checklistAnswers, entry.jenjang);
       const unansweredIndices = normalizedAnswers
         .filter((item) => item.answer !== 'ya' && item.answer !== 'tidak')
         .map((item) => item.questionIndex);
@@ -750,6 +886,8 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
       const yesDescriptionErrors: Record<number, string> = {};
       const yesAttachmentErrors: Record<number, string> = {};
       const overLimitAttachmentIndices: number[] = [];
+      const yesInvolvedStudentErrors: Record<number, Record<number, StudentIncidentRowError>> = {};
+      const yesInvolvedStudentsSummaries: Record<number, string> = {};
 
       normalizedAnswers.forEach((item) => {
         if (item.answer === 'ya' && !String(item.description || '').trim()) {
@@ -766,6 +904,25 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
           yesAttachmentErrors[item.questionIndex] =
             `Maksimal ${MAX_CHECKLIST_EVIDENCE_PHOTOS} foto eviden per pertanyaan jawaban Ya.`;
         }
+        if (
+          item.answer === 'ya' &&
+          Array.isArray(item.involvedStudents) &&
+          item.involvedStudents.length > 0
+        ) {
+          const studentCheck = validateInvolvedStudentList(
+            item.involvedStudents,
+            entry.jenjang
+          );
+          if (Object.keys(studentCheck.studentErrors).length > 0) {
+            yesInvolvedStudentErrors[item.questionIndex] = studentCheck.studentErrors;
+            if (studentCheck.summary) {
+              yesInvolvedStudentsSummaries[item.questionIndex] = studentCheck.summary;
+              if (!firstErrorMessage) {
+                firstErrorMessage = `${label} (Pertanyaan No. ${item.questionIndex}): ${studentCheck.summary}`;
+              }
+            }
+          }
+        }
       });
 
       if (missingYesDescriptionIndices.length > 0) {
@@ -780,61 +937,40 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
         errs.checklistAttachments = `Maksimal ${MAX_CHECKLIST_EVIDENCE_PHOTOS} foto eviden pada pertanyaan nomor: ${overLimitAttachmentIndices.join(', ')}.`;
         if (!firstErrorMessage) firstErrorMessage = `${label}: ${errs.checklistAttachments}`;
       }
+
+      if (Object.keys(yesInvolvedStudentErrors).length > 0) {
+        errs.yesInvolvedStudentErrors = yesInvolvedStudentErrors;
+        errs.yesInvolvedStudentsSummaries = yesInvolvedStudentsSummaries;
+      }
+
+      const legacyEntryStudents = Array.isArray(entry.involvedStudents)
+        ? entry.involvedStudents
+        : [];
+      if (legacyEntryStudents.length > 0) {
+        const legacyCheck = validateInvolvedStudentList(legacyEntryStudents, entry.jenjang);
+        if (Object.keys(legacyCheck.studentErrors).length > 0) {
+          errs.involvedStudentErrors = legacyCheck.studentErrors;
+          if (legacyCheck.summary) {
+            errs.involvedStudentsSummary = legacyCheck.summary;
+            if (!firstErrorMessage) firstErrorMessage = `${label}: ${legacyCheck.summary}`;
+          }
+        }
+      }
     } else {
       if (!String(entry.incidentDescription || '').trim()) {
         errs.incidentDescription =
           'Deskripsi kejadian wajib diisi pada mode Laporan Kejadian Lainnya.';
         if (!firstErrorMessage) firstErrorMessage = `${label}: ${errs.incidentDescription}`;
       }
-    }
 
-    const involvedList = Array.isArray(entry.involvedStudents) ? entry.involvedStudents : [];
-    if (involvedList.length > 0) {
-      const studentErrors: Record<number, StudentIncidentRowError> = {};
-      const seenStudentIds = new Set<string>();
-
-      involvedList.forEach((st, stIdx) => {
-        const rowErr: StudentIncidentRowError = {};
-        const sid = String(st?.studentId || '').trim();
-        if (!sid) {
-          rowErr.studentId = 'Nama siswa wajib dipilih dari daftar master siswa aktif.';
-        } else if (seenStudentIds.has(sid)) {
-          rowErr.studentId = 'Siswa yang sama tidak boleh ditambahkan dua kali pada entri ini.';
-        } else {
-          seenStudentIds.add(sid);
-          if (entry.jenjang && st.jenjang && st.jenjang !== entry.jenjang) {
-            rowErr.studentId = `Jenjang siswa (${st.jenjang}) harus sesuai dengan jenjang entri (${entry.jenjang}).`;
-          }
+      const involvedList = Array.isArray(entry.involvedStudents) ? entry.involvedStudents : [];
+      const studentCheck = validateInvolvedStudentList(involvedList, entry.jenjang);
+      if (Object.keys(studentCheck.studentErrors).length > 0) {
+        errs.involvedStudentErrors = studentCheck.studentErrors;
+        if (studentCheck.summary) {
+          errs.involvedStudentsSummary = studentCheck.summary;
+          if (!firstErrorMessage) firstErrorMessage = `${label}: ${studentCheck.summary}`;
         }
-
-        const cat = normalizeStudentIncidentCategory(st?.incidentCategory);
-        if (!cat || !STUDENT_INCIDENT_CATEGORY_OPTIONS.includes(cat)) {
-          rowErr.incidentCategory = 'Kategori kejadian siswa wajib dipilih.';
-        } else if (cat === 'Lainnya' && !normalizeTextWhitespace(st?.customCategory)) {
-          rowErr.customCategory = 'Kategori manual siswa wajib diisi saat memilih "Lainnya".';
-        }
-
-        if (!String(st?.description || '').trim()) {
-          rowErr.description = 'Keterangan kejadian untuk siswa ini wajib diisi.';
-        }
-
-        if (Object.keys(rowErr).length > 0) {
-          studentErrors[stIdx] = rowErr;
-        }
-      });
-
-      if (Object.keys(studentErrors).length > 0) {
-        errs.involvedStudentErrors = studentErrors;
-        const firstRowIdx = Number(Object.keys(studentErrors)[0]);
-        const firstRowErr = studentErrors[firstRowIdx];
-        const firstDetail =
-          firstRowErr.studentId ||
-          firstRowErr.incidentCategory ||
-          firstRowErr.customCategory ||
-          firstRowErr.description ||
-          'Data siswa terlibat belum lengkap.';
-        errs.involvedStudentsSummary = `Periksa isian Data Siswa yang Terlibat baris #${firstRowIdx + 1}: ${firstDetail}`;
-        if (!firstErrorMessage) firstErrorMessage = `${label}: ${errs.involvedStudentsSummary}`;
       }
     }
 
@@ -859,6 +995,31 @@ const PRIORITY_RANK: Record<string, number> = {
   nihil: 1,
 };
 
+function cleanInvolvedStudentList(
+  list: ReportStudentIncident[] | undefined,
+  questionIndex?: number,
+  entryId?: string
+): ReportStudentIncident[] {
+  return (Array.isArray(list) ? list : [])
+    .map((st) => ({
+      ...st,
+      studentName: normalizeTextWhitespace(st.studentName),
+      kelas: normalizeTextWhitespace(st.kelas),
+      customCategory:
+        st.incidentCategory === 'Lainnya'
+          ? normalizeTextWhitespace(st.customCategory)
+          : undefined,
+      description: String(st.description || '').trim(),
+      ...(questionIndex
+        ? {
+            questionIndex,
+            questionEntryId: entryId ? `${entryId}::q${questionIndex}` : st.questionEntryId,
+          }
+        : {}),
+    }))
+    .filter((st) => Boolean(st.studentId));
+}
+
 export function buildReportSummariesFromEntries(entries: ReportJenjangEntry[]): {
   jenjang: string;
   category: ReportCategory;
@@ -874,27 +1035,17 @@ export function buildReportSummariesFromEntries(entries: ReportJenjangEntry[]): 
       normalized.dormitoryType
     );
     const dormitoryType = formatDormitoryTypesLabel(dormitoryTypes, normalized.dormitoryType);
-    const cleanedInvolvedStudents: ReportStudentIncident[] = (normalized.involvedStudents || [])
-      .map((st) => ({
-        ...st,
-        studentName: normalizeTextWhitespace(st.studentName),
-        kelas: normalizeTextWhitespace(st.kelas),
-        customCategory:
-          st.incidentCategory === 'Lainnya'
-            ? normalizeTextWhitespace(st.customCategory)
-            : undefined,
-        description: String(st.description || '').trim(),
-      }))
-      .filter((st) => Boolean(st.studentId));
 
     if (normalized.mode === 'checklist') {
       const cleanedAnswers = (normalized.checklistAnswers || []).map((item) => ({
         ...item,
         description: item.answer === 'ya' ? String(item.description || '').trim() : '',
-        attachments:
-          item.answer === 'ya'
-            ? (item.attachments || []).slice(0, MAX_CHECKLIST_EVIDENCE_PHOTOS)
-            : [],
+        attachments: (item.attachments || []).slice(0, MAX_CHECKLIST_EVIDENCE_PHOTOS),
+        involvedStudents: cleanInvolvedStudentList(
+          item.involvedStudents,
+          item.questionIndex,
+          normalized.id
+        ),
       }));
       const yesItems = cleanedAnswers.filter((item) => item.answer === 'ya');
       const hasYes = yesItems.length > 0;
@@ -907,6 +1058,8 @@ export function buildReportSummariesFromEntries(entries: ReportJenjangEntry[]): 
             .join('\n\n')
         : '';
 
+      const cleanedLegacyStudents = cleanInvolvedStudentList(normalized.involvedStudents);
+
       return {
         ...normalized,
         dormitoryTypes,
@@ -914,13 +1067,23 @@ export function buildReportSummariesFromEntries(entries: ReportJenjangEntry[]): 
         checklistAnswers: cleanedAnswers,
         hasYesAnswer: hasYes,
         incidentDescription: perQuestionSummary,
-        involvedStudents: cleanedInvolvedStudents,
+        involvedStudents: cleanedLegacyStudents,
       };
     }
+
+    const cleanedInvolvedStudents = cleanInvolvedStudentList(normalized.involvedStudents);
+    const clearedChecklistAnswers = (normalized.checklistAnswers || []).map((item) => ({
+      ...item,
+      answer: '' as const,
+      description: '',
+      attachments: [],
+      involvedStudents: [],
+    }));
     return {
       ...normalized,
       dormitoryTypes,
       dormitoryType,
+      checklistAnswers: clearedChecklistAnswers,
       hasYesAnswer: false,
       incidentDescription: String(normalized.incidentDescription || '').trim(),
       involvedStudents: cleanedInvolvedStudents,
@@ -963,8 +1126,11 @@ export function buildReportSummariesFromEntries(entries: ReportJenjangEntry[]): 
       const perQuestionDetails = yesItems
         .map((q) => {
           const photoCount = Array.isArray(q.attachments) ? q.attachments.length : 0;
+          const studentCount = Array.isArray(q.involvedStudents) ? q.involvedStudents.length : 0;
           const photoSuffix = photoCount > 0 ? `\n   Eviden Foto: ${photoCount} foto` : '';
-          return `${q.questionIndex}. ${q.question}\n   Jawaban: YA\n   Deskripsi kondisi: ${q.description || '-'}${photoSuffix}`;
+          const studentSuffix =
+            studentCount > 0 ? `\n   Siswa Terlibat: ${studentCount} siswa` : '';
+          return `${q.questionIndex}. ${q.question}\n   Jawaban: YA\n   Deskripsi kondisi: ${q.description || '-'}${photoSuffix}${studentSuffix}`;
         })
         .join('\n');
       return `${header}\nChecklist Kondisi Sekolah/Asrama (${yesItems.length} temuan Ya: ${yesNums}):\n${perQuestionDetails}`;
@@ -1066,7 +1232,20 @@ export function reportMatchesSearchQuery(report: ReportItem, query: string): boo
       if ((entry.incidentDescription || '').toLowerCase().includes(q)) return true;
       if (
         Array.isArray(entry.checklistAnswers) &&
-        entry.checklistAnswers.some((ans) => (ans.description || '').toLowerCase().includes(q))
+        entry.checklistAnswers.some(
+          (ans) =>
+            ans.answer === 'ya' &&
+            ((ans.description || '').toLowerCase().includes(q) ||
+              (Array.isArray(ans.involvedStudents) &&
+                ans.involvedStudents.some(
+                  (st) =>
+                    (st.studentName || '').toLowerCase().includes(q) ||
+                    (st.kelas || '').toLowerCase().includes(q) ||
+                    (st.incidentCategory || '').toLowerCase().includes(q) ||
+                    (st.customCategory || '').toLowerCase().includes(q) ||
+                    (st.description || '').toLowerCase().includes(q)
+                )))
+        )
       ) {
         return true;
       }

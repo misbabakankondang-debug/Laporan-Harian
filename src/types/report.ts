@@ -88,6 +88,8 @@ export interface ReportStudentIncident {
   customCategory?: string;
   description: string;
   isStudentActiveAtSelection?: boolean;
+  questionIndex?: number;
+  questionEntryId?: string;
 }
 
 export interface StudentIncidentHistoryRecord {
@@ -97,6 +99,8 @@ export interface StudentIncidentHistoryRecord {
   reportTitleSnapshot?: string;
   reportStatusSnapshot?: string;
   entryId: string;
+  questionIndex?: number;
+  questionEntryId?: string;
   studentId: string;
   jenjang: JenjangType;
   studentName: string;
@@ -118,6 +122,7 @@ export interface ChecklistItemResponse {
   answer: ChecklistAnswer | '';
   description?: string; // Deskripsi kondisi khusus jika answer === 'ya'
   attachments?: AttachmentFile[]; // Maksimal 2 foto eviden terkompresi jika answer === 'ya'
+  involvedStudents?: ReportStudentIncident[]; // Data Siswa yang Terlibat khusus pertanyaan bernilai Ya (opsional)
 }
 
 export interface ReportJenjangEntry {

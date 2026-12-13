@@ -468,6 +468,11 @@ export const StudentIncidentRecapSection: React.FC<StudentIncidentRecapSectionPr
                             </span>
                           </td>
                           <td className="py-2.5 px-3 align-top max-w-xs">
+                            {rec.questionIndex ? (
+                              <span className="inline-block mb-1 font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
+                                Pertanyaan No. {rec.questionIndex}
+                              </span>
+                            ) : null}
                             <p className="text-slate-700 line-clamp-2 leading-relaxed">
                               {rec.description || '-'}
                             </p>
@@ -609,7 +614,12 @@ export const StudentIncidentRecapSection: React.FC<StudentIncidentRecapSectionPr
                 </div>
 
                 <div>
-                  <span className="text-[11px] font-medium text-slate-500">Deskripsi Kejadian</span>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    Deskripsi Kejadian
+                    {selectedDetachedIncident.questionIndex
+                      ? ` (Pertanyaan No. ${selectedDetachedIncident.questionIndex})`
+                      : ''}
+                  </span>
                   <p className="text-slate-800 mt-1 p-3 rounded-lg bg-slate-50 border border-slate-200 whitespace-pre-wrap leading-relaxed">
                     {selectedDetachedIncident.description || '-'}
                   </p>

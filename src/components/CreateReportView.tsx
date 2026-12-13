@@ -33,6 +33,7 @@ import {
   formatDormitoryTypesLabel,
   createEmptyJenjangEntry,
   normalizeJenjangEntry,
+  normalizeChecklistAnswers,
   validateJenjangEntries,
   buildReportSummariesFromEntries,
   getReportJenjangBadgeList,
@@ -57,6 +58,7 @@ interface CreateReportViewProps {
   students?: StudentRecord[];
   userProfile: UserProfile;
   onSubmitReport: (newReport: Omit<ReportItem, 'id' | 'createdAt' | 'logs'>) => Promise<SubmitReportResult>;
+  onUpdatePendingReport?: (updatedReport: ReportItem) => Promise<SubmitReportResult>;
   onSaveDraft: (draftData: Omit<ReportItem, 'id' | 'createdAt' | 'logs'>) => ReportItem;
   onNavigateTab: (tab: TabType, filterStatus?: string) => void;
   onViewReportDetail: (report: ReportItem) => void;
@@ -71,6 +73,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
   students = [],
   userProfile,
   onSubmitReport,
+  onUpdatePendingReport,
   onSaveDraft,
   onNavigateTab,
   onViewReportDetail,
@@ -87,6 +90,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
   const [attachments, setAttachments] = useState<AttachmentFile[]>([]);
   const [reporterSignature, setReporterSignature] = useState<string>('');
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [pendingSavedReport, setPendingSavedReport] = useState<ReportItem | null>(null);
   const [uploadSessionKey, setUploadSessionKey] = useState<string>(() => createUploadSessionKey());
 
   // Multi-jenjang entries state (Entri pertama jenjang dipilih di awal formulir sebelum Judul)
@@ -417,8 +421,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
 
     try {
       const summary = buildReportSummariesFromEntries(entries);
-
-      const result = await onSubmitReport({
+      const baseReportPayload: Omit<ReportItem, 'id' | 'createdAt' | 'logs'> = {
         title: title.trim(),
         jenjang: summary.jenjang,
         category: summary.category,
@@ -439,9 +442,27 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
         picNip: picNip.trim() || userProfile.nip,
         attachments: hasAnyOtherModeEntry ? attachments : [],
         reporterSignature: reporterSignature || undefined,
-      });
+      };
+
+      const result =
+        pendingSavedReport && onUpdatePendingReport
+          ? await onUpdatePendingReport({
+              ...pendingSavedReport,
+              ...baseReportPayload,
+              status: pendingSavedReport.status,
+              logs: pendingSavedReport.logs,
+            })
+          : await onSubmitReport(baseReportPayload);
+
+      if (result.report && editingDraftId && onDeleteDraft) {
+        onDeleteDraft(editingDraftId);
+        setEditingDraftId(null);
+      }
 
       if (!result.success || !result.report) {
+        if (result.report) {
+          setPendingSavedReport(result.report);
+        }
         setSubmitError(
           result.error ||
             'Gagal menyimpan laporan ke database Supabase. Silakan periksa koneksi atau hak akses lalu coba lagi.'
@@ -449,10 +470,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
         return;
       }
 
-      if (editingDraftId && onDeleteDraft) {
-        onDeleteDraft(editingDraftId);
-      }
-
+      setPendingSavedReport(null);
       setSubmittedReport(result.report);
       setSubmittedWarning(result.warning || null);
       resetForm();
@@ -482,7 +500,8 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
             q.answer === 'ya' ||
             q.answer === 'tidak' ||
             Boolean(q.description?.trim()) ||
-            (Array.isArray(q.attachments) && q.attachments.length > 0)
+            (Array.isArray(q.attachments) && q.attachments.length > 0) ||
+            (Array.isArray(q.involvedStudents) && q.involvedStudents.length > 0)
         ) ||
         (Array.isArray(e.involvedStudents) && e.involvedStudents.length > 0)
     );
@@ -561,6 +580,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
     setFailedModeBPaths({});
     setReporterSignature('');
     setEditingDraftId(null);
+    setPendingSavedReport(null);
     setUploadSessionKey(createUploadSessionKey());
     setEntries([createEmptyJenjangEntry('')]);
     setTitleError('');
@@ -577,6 +597,7 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
     setAttachments(draft.attachments || []);
     setReporterSignature(draft.reporterSignature || '');
     setEditingDraftId(draft.id);
+    setPendingSavedReport(null);
     setTitleError('');
     setShiftError('');
     setEntryErrors({});
@@ -585,20 +606,44 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
       setEntries(
         draft.entries.map((entry, idx) => {
           const normalized = normalizeJenjangEntry(entry, idx);
-          if (normalized.mode === 'checklist' && normalized.incidentDescription?.trim()) {
-            const yesItems = (normalized.checklistAnswers || []).filter((q) => q.answer === 'ya');
-            const hasPerQDesc = yesItems.some((q) => Boolean(q.description?.trim()));
-            if (yesItems.length === 1 && !hasPerQDesc) {
-              const targetIdx = yesItems[0].questionIndex;
-              return {
-                ...normalized,
-                checklistAnswers: (normalized.checklistAnswers || []).map((q) =>
-                  q.questionIndex === targetIdx
-                    ? { ...q, description: normalized.incidentDescription?.trim() || '' }
-                    : q
-                ),
-              };
+          if (normalized.mode === 'checklist') {
+            let nextEntry = normalized;
+            const yesItems = (nextEntry.checklistAnswers || []).filter((q) => q.answer === 'ya');
+            if (nextEntry.incidentDescription?.trim()) {
+              const hasPerQDesc = yesItems.some((q) => Boolean(q.description?.trim()));
+              if (yesItems.length === 1 && !hasPerQDesc) {
+                const targetIdx = yesItems[0].questionIndex;
+                nextEntry = {
+                  ...nextEntry,
+                  checklistAnswers: (nextEntry.checklistAnswers || []).map((q) =>
+                    q.questionIndex === targetIdx
+                      ? { ...q, description: nextEntry.incidentDescription?.trim() || '' }
+                      : q
+                  ),
+                };
+              }
             }
+            if (Array.isArray(nextEntry.involvedStudents) && nextEntry.involvedStudents.length > 0) {
+              const hasPerQStudents = yesItems.some(
+                (q) => Array.isArray(q.involvedStudents) && q.involvedStudents.length > 0
+              );
+              if (!hasPerQStudents && yesItems.length === 1) {
+                const targetIdx = yesItems[0].questionIndex;
+                const migrated = nextEntry.involvedStudents.map((st) => ({
+                  ...st,
+                  questionIndex: targetIdx,
+                  questionEntryId: `${nextEntry.id}::q${targetIdx}`,
+                }));
+                nextEntry = {
+                  ...nextEntry,
+                  involvedStudents: [],
+                  checklistAnswers: (nextEntry.checklistAnswers || []).map((q) =>
+                    q.questionIndex === targetIdx ? { ...q, involvedStudents: migrated } : q
+                  ),
+                };
+              }
+            }
+            return nextEntry;
           }
           return normalized;
         })
@@ -825,6 +870,15 @@ export const CreateReportView: React.FC<CreateReportViewProps> = ({
                         jenjang: opt,
                         involvedStudents: (primaryEntry.involvedStudents || []).filter(
                           (s) => s.jenjang === opt
+                        ),
+                        checklistAnswers: normalizeChecklistAnswers(
+                          (primaryEntry.checklistAnswers || []).map((q) => ({
+                            ...q,
+                            involvedStudents: (q.involvedStudents || []).filter(
+                              (s) => s.jenjang === opt
+                            ),
+                          })),
+                          opt
                         ),
                       })
                     }

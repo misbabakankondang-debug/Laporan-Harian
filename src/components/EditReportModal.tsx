@@ -39,6 +39,7 @@ interface EditReportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (updatedReport: ReportItem) => Promise<SubmitReportResult>;
+  onSaveWarning?: (warning: string, savedReport: ReportItem) => void;
   currentUserName?: string;
 }
 
@@ -48,6 +49,7 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
   isOpen,
   onClose,
   onSave,
+  onSaveWarning,
   currentUserName,
 }) => {
   const hasStructuredEntries = Array.isArray(report.entries) && report.entries.length > 0;
@@ -68,20 +70,44 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
     hasStructuredEntries
       ? report.entries!.map((e, idx) => {
           const normalized = normalizeJenjangEntry(e, idx);
-          if (normalized.mode === 'checklist' && normalized.incidentDescription?.trim()) {
-            const yesItems = (normalized.checklistAnswers || []).filter((q) => q.answer === 'ya');
-            const hasPerQDesc = yesItems.some((q) => Boolean(q.description?.trim()));
-            if (yesItems.length === 1 && !hasPerQDesc) {
-              const targetIdx = yesItems[0].questionIndex;
-              return {
-                ...normalized,
-                checklistAnswers: (normalized.checklistAnswers || []).map((q) =>
-                  q.questionIndex === targetIdx
-                    ? { ...q, description: normalized.incidentDescription?.trim() || '' }
-                    : q
-                ),
-              };
+          if (normalized.mode === 'checklist') {
+            let nextEntry = normalized;
+            const yesItems = (nextEntry.checklistAnswers || []).filter((q) => q.answer === 'ya');
+            if (nextEntry.incidentDescription?.trim()) {
+              const hasPerQDesc = yesItems.some((q) => Boolean(q.description?.trim()));
+              if (yesItems.length === 1 && !hasPerQDesc) {
+                const targetIdx = yesItems[0].questionIndex;
+                nextEntry = {
+                  ...nextEntry,
+                  checklistAnswers: (nextEntry.checklistAnswers || []).map((q) =>
+                    q.questionIndex === targetIdx
+                      ? { ...q, description: nextEntry.incidentDescription?.trim() || '' }
+                      : q
+                  ),
+                };
+              }
             }
+            if (Array.isArray(nextEntry.involvedStudents) && nextEntry.involvedStudents.length > 0) {
+              const hasPerQStudents = yesItems.some(
+                (q) => Array.isArray(q.involvedStudents) && q.involvedStudents.length > 0
+              );
+              if (!hasPerQStudents && yesItems.length === 1) {
+                const targetIdx = yesItems[0].questionIndex;
+                const migrated = nextEntry.involvedStudents.map((st) => ({
+                  ...st,
+                  questionIndex: targetIdx,
+                  questionEntryId: `${nextEntry.id}::q${targetIdx}`,
+                }));
+                nextEntry = {
+                  ...nextEntry,
+                  involvedStudents: [],
+                  checklistAnswers: (nextEntry.checklistAnswers || []).map((q) =>
+                    q.questionIndex === targetIdx ? { ...q, involvedStudents: migrated } : q
+                  ),
+                };
+              }
+            }
+            return nextEntry;
           }
           return normalized;
         })
@@ -469,6 +495,9 @@ export const EditReportModal: React.FC<EditReportModalProps> = ({
     try {
       const result = await onSave(payloadToSave);
       if (result.success) {
+        if (result.warning && onSaveWarning) {
+          onSaveWarning(result.warning, result.report || payloadToSave);
+        }
         onClose();
       } else {
         setError(

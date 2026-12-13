@@ -6,6 +6,7 @@ import {
 } from '../types/report';
 import {
   formatReportTicketNumber,
+  getReportInvolvedStudents,
   normalizeJenjangType,
   normalizeReportStudentIncident,
   normalizeTextWhitespace,
@@ -117,37 +118,45 @@ export function buildAccessibleStudentIncidentHistory(
       if (reportIdsCoveredByRelational.has(report.id)) {
         continue;
       }
-      const entries = Array.isArray(report.entries) ? report.entries : [];
-      for (const entry of entries) {
-        const entryJenjang = normalizeJenjangType(entry.jenjang) || 'SRD';
-        const students = Array.isArray(entry.involvedStudents) ? entry.involvedStudents : [];
-        students.forEach((rawStudent) => {
-          const st = normalizeReportStudentIncident(rawStudent, entryJenjang);
-          if (!st || !st.studentId || !st.studentName || !st.incidentCategory) return;
-          combined.push({
-            id: `${report.id}:${entry.id}:${st.studentId}`,
-            reportId: report.id,
-            reportNumberSnapshot: formatReportTicketNumber(report),
-            reportTitleSnapshot: report.title,
-            reportStatusSnapshot: report.status,
-            entryId: entry.id,
-            studentId: st.studentId,
-            studentName: st.studentName,
-            gender: st.gender,
-            jenjang: st.jenjang || entryJenjang,
-            kelas: st.kelas,
-            incidentCategory: st.incidentCategory,
-            customCategory:
-              st.incidentCategory === 'Lainnya' ? st.customCategory : undefined,
-            description: st.description,
-            incidentDate: report.incidentDate || report.createdAt.slice(0, 10),
-            shift: report.shift,
-            reporterId: report.userId || '',
-            reporterName: report.reporterName || 'Petugas',
-            createdAt: report.createdAt,
-          });
+      const linkedStudents = getReportInvolvedStudents(report);
+      linkedStudents.forEach((link) => {
+        const entryJenjang = normalizeJenjangType(link.entryJenjang) || 'SRD';
+        const st = normalizeReportStudentIncident(link.item, entryJenjang);
+        if (!st || !st.studentId || !st.studentName || !st.incidentCategory) return;
+        const qIdx =
+          Number.isFinite(Number(link.questionIndex)) && Number(link.questionIndex) > 0
+            ? Number(link.questionIndex)
+            : 0;
+        const questionSuffix = qIdx > 0 ? `q${qIdx}` : 'b';
+        combined.push({
+          id: `${report.id}:${link.entryId}:${questionSuffix}:${st.studentId}`,
+          reportId: report.id,
+          reportNumberSnapshot: formatReportTicketNumber(report),
+          reportTitleSnapshot: report.title,
+          reportStatusSnapshot: report.status,
+          entryId: link.entryId,
+          ...(qIdx > 0
+            ? {
+                questionIndex: qIdx,
+                questionEntryId: st.questionEntryId || `${link.entryId}::q${qIdx}`,
+              }
+            : {}),
+          studentId: st.studentId,
+          studentName: st.studentName,
+          gender: st.gender,
+          jenjang: st.jenjang || entryJenjang,
+          kelas: st.kelas,
+          incidentCategory: st.incidentCategory,
+          customCategory:
+            st.incidentCategory === 'Lainnya' ? st.customCategory : undefined,
+          description: st.description,
+          incidentDate: report.incidentDate || report.createdAt.slice(0, 10),
+          shift: report.shift,
+          reporterId: report.userId || '',
+          reporterName: report.reporterName || 'Petugas',
+          createdAt: report.createdAt,
         });
-      }
+      });
     }
   }
 

@@ -161,6 +161,9 @@ DECLARE
     target_report RECORD;
     actor_profile RECORD;
     is_privileged_backend BOOLEAN;
+    is_snapshot_sync_context BOOLEAN;
+    is_privileged_internal_sync BOOLEAN;
+    is_kepala_sekolah_internal_sync BOOLEAN;
     is_internal_report_sync BOOLEAN;
     computed_report_number TEXT;
 BEGIN
@@ -169,20 +172,33 @@ BEGIN
         OR (auth.uid() IS NULL AND session_user IN ('postgres', 'supabase_admin', 'service_role'))
     );
 
-    is_internal_report_sync := (
+    is_snapshot_sync_context := (
         TG_OP = 'UPDATE'
         AND pg_catalog.pg_trigger_depth() > 1
         AND pg_catalog.current_setting('sibahar.internal_report_sync', true) = '1'
+        AND pg_catalog.current_setting('sibahar.internal_report_sync_report_id', true) = OLD.report_id
+        AND NEW.id IS NOT DISTINCT FROM OLD.id
         AND NEW.report_id = OLD.report_id
         AND NEW.entry_id = OLD.entry_id
         AND NEW.student_id = OLD.student_id
+        AND NEW.jenjang = OLD.jenjang
+        AND NEW.student_name_snapshot = OLD.student_name_snapshot
+        AND NEW.student_gender_snapshot = OLD.student_gender_snapshot
+        AND NEW.kelas_snapshot = OLD.kelas_snapshot
         AND NEW.incident_category = OLD.incident_category
         AND NEW.custom_category IS NOT DISTINCT FROM OLD.custom_category
         AND NEW.incident_description = OLD.incident_description
+        AND NEW.reporter_id IS NOT DISTINCT FROM OLD.reporter_id
+        AND NEW.created_at = OLD.created_at
+    );
+
+    is_privileged_internal_sync := (
+        is_privileged_backend
+        AND is_snapshot_sync_context
     );
 
     -- 1. Validasi pengguna terautentikasi & berstatus aktif bila dipanggil dari API klien
-    IF NOT is_privileged_backend AND NOT is_internal_report_sync THEN
+    IF NOT is_privileged_backend THEN
         IF auth.uid() IS NULL THEN
             RAISE EXCEPTION 'Akses ditolak: sesi autentikasi tidak ditemukan.';
         END IF;
@@ -210,7 +226,21 @@ BEGIN
         RAISE EXCEPTION 'Laporan induk tidak ditemukan atau sudah dihapus.';
     END IF;
 
-    IF NOT is_privileged_backend AND NOT is_internal_report_sync AND target_report.user_id <> auth.uid() THEN
+    is_kepala_sekolah_internal_sync := (
+        NOT is_privileged_backend
+        AND is_snapshot_sync_context
+        AND actor_profile.id IS NOT NULL
+        AND actor_profile.is_active IS TRUE
+        AND actor_profile.role::text = 'kepala_sekolah'
+        AND COALESCE(NULLIF(pg_catalog.btrim(COALESCE(target_report.status::text, '')), ''), 'menunggu') <> 'draft'
+    );
+
+    is_internal_report_sync := (
+        is_privileged_internal_sync
+        OR is_kepala_sekolah_internal_sync
+    );
+
+    IF NOT is_privileged_backend AND NOT is_internal_report_sync AND target_report.user_id IS DISTINCT FROM auth.uid() THEN
         RAISE EXCEPTION 'Akses ditolak: Anda hanya dapat mengelola data siswa pada laporan milik Anda sendiri.';
     END IF;
 
@@ -242,7 +272,8 @@ BEGIN
            OR NOT EXISTS (
                 SELECT 1
                 FROM pg_catalog.jsonb_array_elements(target_report.entries) AS elem
-                WHERE elem->>'id' = NEW.entry_id
+                WHERE pg_catalog.jsonb_typeof(elem) = 'object'
+                  AND elem->>'id' = NEW.entry_id
                   AND elem->>'jenjang' = target_student.jenjang
            ) THEN
             RAISE EXCEPTION 'Entri laporan (%) dengan jenjang (%) tidak ditemukan pada laporan induk.', NEW.entry_id, target_student.jenjang;
@@ -253,9 +284,17 @@ BEGIN
         NEW.student_name_snapshot := pg_catalog.regexp_replace(pg_catalog.btrim(target_student.full_name), '\s+', ' ', 'g');
         NEW.student_gender_snapshot := target_student.gender;
         NEW.kelas_snapshot := pg_catalog.regexp_replace(pg_catalog.btrim(target_student.kelas), '\s+', ' ', 'g');
-        NEW.created_at := pg_catalog.timezone('utc'::text, pg_catalog.now());
+        NEW.created_at := pg_catalog.now();
     ELSE
         -- UPDATE: kunci seluruh relasi & snapshot identitas siswa agar bersifat immutable
+        IF NEW.id IS DISTINCT FROM OLD.id
+           OR NEW.report_id IS DISTINCT FROM OLD.report_id
+           OR NEW.entry_id IS DISTINCT FROM OLD.entry_id
+           OR NEW.student_id IS DISTINCT FROM OLD.student_id THEN
+            RAISE EXCEPTION 'Identitas baris, relasi laporan, entri, dan siswa pada riwayat kejadian bersifat permanen dan tidak dapat diubah.';
+        END IF;
+
+        NEW.id := OLD.id;
         NEW.report_id := OLD.report_id;
         NEW.entry_id := OLD.entry_id;
         NEW.student_id := OLD.student_id;
@@ -267,7 +306,7 @@ BEGIN
     END IF;
 
     -- 4. Validasi kategori & keterangan kejadian siswa serta hitung snapshot laporan asal secara otoritatif di server
-    IF NEW.incident_category NOT IN ('Pelanggaran', 'Sakit', 'Lainnya') THEN
+    IF NEW.incident_category IS NULL OR NEW.incident_category NOT IN ('Pelanggaran', 'Sakit', 'Lainnya') THEN
         RAISE EXCEPTION 'Kategori kejadian siswa tidak valid (harus Pelanggaran, Sakit, atau Lainnya).';
     END IF;
 
@@ -305,18 +344,23 @@ BEGIN
             );
     END IF;
 
-    NEW.reporter_id := target_report.user_id;
+    NEW.reporter_id := CASE
+        WHEN TG_OP = 'UPDATE' THEN OLD.reporter_id
+        ELSE target_report.user_id
+    END;
     NEW.incident_date := target_report.incident_date;
     NEW.shift := target_report.shift;
     NEW.reporter_name := COALESCE(NULLIF(pg_catalog.btrim(target_report.reporter_name), ''), 'Petugas');
     NEW.report_number_snapshot := computed_report_number;
     NEW.report_title_snapshot := NULLIF(pg_catalog.btrim(COALESCE(target_report.title, '')), '');
     NEW.report_status_snapshot := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(target_report.status::text, '')), ''), 'menunggu');
-    NEW.updated_at := pg_catalog.timezone('utc'::text, pg_catalog.now());
+    NEW.updated_at := pg_catalog.now();
 
     RETURN NEW;
 END;
 $$;
+
+ALTER FUNCTION public.validate_report_student_write() OWNER TO postgres;
 
 DROP TRIGGER IF EXISTS trg_validate_report_student_write ON public.report_students;
 CREATE TRIGGER trg_validate_report_student_write
@@ -336,6 +380,18 @@ AS $$
 DECLARE
     computed_report_number TEXT;
 BEGIN
+    IF TG_TABLE_SCHEMA <> 'public' OR TG_TABLE_NAME <> 'reports' OR TG_OP <> 'UPDATE' THEN
+        RAISE EXCEPTION 'Fungsi sinkronisasi snapshot hanya boleh dipanggil dari trigger UPDATE public.reports.';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.report_students
+        WHERE report_id = NEW.id
+    ) THEN
+        RETURN NEW;
+    END IF;
+
     IF NEW.id ~ '^[0-9]{8}/' OR NEW.id ILIKE '%DRAFT-%' THEN
         computed_report_number := NEW.id;
     ELSE
@@ -357,6 +413,7 @@ BEGIN
     END IF;
 
     PERFORM pg_catalog.set_config('sibahar.internal_report_sync', '1', true);
+    PERFORM pg_catalog.set_config('sibahar.internal_report_sync_report_id', NEW.id, true);
     BEGIN
         UPDATE public.report_students
         SET
@@ -366,17 +423,21 @@ BEGIN
             incident_date = COALESCE(NEW.incident_date, incident_date),
             shift = NEW.shift,
             reporter_name = COALESCE(NULLIF(pg_catalog.btrim(NEW.reporter_name), ''), reporter_name),
-            updated_at = pg_catalog.timezone('utc'::text, pg_catalog.now())
+            updated_at = pg_catalog.now()
         WHERE report_id = NEW.id;
     EXCEPTION WHEN OTHERS THEN
         PERFORM pg_catalog.set_config('sibahar.internal_report_sync', '0', true);
+        PERFORM pg_catalog.set_config('sibahar.internal_report_sync_report_id', '', true);
         RAISE;
     END;
     PERFORM pg_catalog.set_config('sibahar.internal_report_sync', '0', true);
+    PERFORM pg_catalog.set_config('sibahar.internal_report_sync_report_id', '', true);
 
     RETURN NEW;
 END;
 $$;
+
+ALTER FUNCTION public.sync_report_snapshot_to_report_students() OWNER TO postgres;
 
 DROP TRIGGER IF EXISTS trg_sync_report_snapshot_to_report_students ON public.reports;
 CREATE TRIGGER trg_sync_report_snapshot_to_report_students
@@ -384,6 +445,44 @@ CREATE TRIGGER trg_sync_report_snapshot_to_report_students
     FOR EACH ROW EXECUTE FUNCTION public.sync_report_snapshot_to_report_students();
 
 REVOKE ALL ON FUNCTION public.sync_report_snapshot_to_report_students() FROM PUBLIC, anon, authenticated;
+
+DO $$
+DECLARE
+    v_validate_owner NAME;
+    v_validate_secdef BOOLEAN;
+    v_sync_owner NAME;
+    v_sync_secdef BOOLEAN;
+BEGIN
+    SELECT r.rolname, p.prosecdef
+    INTO v_validate_owner, v_validate_secdef
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+    WHERE n.nspname = 'public'
+      AND p.proname = 'validate_report_student_write'
+      AND p.pronargs = 0;
+
+    IF v_validate_owner IS DISTINCT FROM 'postgres' OR v_validate_secdef IS NOT TRUE THEN
+        RAISE EXCEPTION 'Verifikasi kepemilikan gagal: public.validate_report_student_write() wajib dimiliki role postgres (aktual: %) dan SECURITY DEFINER (aktual: %).',
+            COALESCE(v_validate_owner::TEXT, '<tidak ditemukan>'),
+            COALESCE(v_validate_secdef::TEXT, '<null>');
+    END IF;
+
+    SELECT r.rolname, p.prosecdef
+    INTO v_sync_owner, v_sync_secdef
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+    WHERE n.nspname = 'public'
+      AND p.proname = 'sync_report_snapshot_to_report_students'
+      AND p.pronargs = 0;
+
+    IF v_sync_owner IS DISTINCT FROM 'postgres' OR v_sync_secdef IS NOT TRUE THEN
+        RAISE EXCEPTION 'Verifikasi kepemilikan gagal: public.sync_report_snapshot_to_report_students() wajib dimiliki role postgres (aktual: %) dan SECURITY DEFINER (aktual: %).',
+            COALESCE(v_sync_owner::TEXT, '<tidak ditemukan>'),
+            COALESCE(v_sync_secdef::TEXT, '<null>');
+    END IF;
+END $$;
 
 -- 4. ROW LEVEL SECURITY (RLS) KETAT TANPA FUNGSI is_user_active()
 ALTER TABLE public.students ENABLE ROW LEVEL SECURITY;

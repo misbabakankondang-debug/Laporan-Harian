@@ -8,7 +8,9 @@ import {
   Plus,
   Pencil,
   Trash2,
-  AlertTriangle
+  AlertTriangle,
+  CheckCircle2,
+  X
 } from 'lucide-react';
 import { ReportItem, UserRole, USER_ROLES, JENJANG_OPTIONS, StudentRecord } from '../types/report';
 import { 
@@ -22,6 +24,7 @@ import {
   getCategoryDisplayLabel,
   getReportEntriesSummaryCategories,
   getReportJenjangBadgeList,
+  getEntryInvolvedStudentsCount,
   reportHasYesFindings,
   reportMatchesCategory,
   reportMatchesJenjang,
@@ -69,6 +72,12 @@ export const HistoryTrackingView: React.FC<HistoryTrackingViewProps> = ({
   const [selectedPriority, setSelectedPriority] = useState<string>('all');
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'priority'>('date_desc');
   const [editingReport, setEditingReport] = useState<ReportItem | null>(null);
+  const [editSyncFeedback, setEditSyncFeedback] = useState<{
+    reportId: string;
+    ticketNumber: string;
+    title: string;
+    warning?: string;
+  } | null>(null);
   const [confirmDeleteReport, setConfirmDeleteReport] = useState<ReportItem | null>(null);
   const [isDeletingReport, setIsDeletingReport] = useState(false);
   const [deleteReportError, setDeleteReportError] = useState('');
@@ -180,6 +189,7 @@ export const HistoryTrackingView: React.FC<HistoryTrackingViewProps> = ({
 
   const handleEditClick = (e: React.MouseEvent, report: ReportItem) => {
     e.stopPropagation();
+    setEditSyncFeedback(null);
     setEditingReport(report);
   };
 
@@ -223,6 +233,45 @@ export const HistoryTrackingView: React.FC<HistoryTrackingViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Feedback Banner setelah Edit Laporan (memastikan warning sinkronisasi siswa tetap tampil) */}
+      {editSyncFeedback && (
+        <div
+          role={editSyncFeedback.warning ? 'alert' : 'status'}
+          className="bg-emerald-50 border border-emerald-200 rounded-xl p-5 shadow-xs flex items-start justify-between gap-4 animate-in fade-in slide-in-from-top-2 duration-200"
+        >
+          <div className="flex items-start gap-3">
+            <div className="p-2 bg-emerald-600 text-white rounded-lg shrink-0">
+              <CheckCircle2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-emerald-950">
+                Perubahan Laporan Berhasil Disimpan!
+              </h4>
+              <p className="text-xs text-emerald-800 mt-0.5 leading-relaxed">
+                Nomor Tiket:{' '}
+                <span className="font-mono font-bold text-emerald-900">
+                  {editSyncFeedback.ticketNumber}
+                </span>{' '}
+                — {editSyncFeedback.title}
+              </p>
+              {editSyncFeedback.warning && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5 mt-2 leading-relaxed">
+                  <strong>Catatan sinkronisasi siswa:</strong> {editSyncFeedback.warning}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEditSyncFeedback(null)}
+            className="p-1.5 text-emerald-600 hover:text-emerald-900 shrink-0"
+            title="Tutup pemberitahuan"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
@@ -406,9 +455,7 @@ export const HistoryTrackingView: React.FC<HistoryTrackingViewProps> = ({
                         {entries.length > 0 ? (
                           <div className="space-y-0.5 mt-1">
                             {entries.map((ent) => {
-                              const involvedCount = Array.isArray(ent.involvedStudents)
-                                ? ent.involvedStudents.length
-                                : 0;
+                              const involvedCount = getEntryInvolvedStudentsCount(ent);
                               return (
                                 <p key={ent.id} className="text-[11px] text-slate-600 truncate">
                                   <strong className="text-emerald-800">{ent.jenjang}</strong> · {formatDormitoryTypesLabel(ent.dormitoryTypes, ent.dormitoryType) || '-'} · {getCategoryDisplayLabel(ent.category, ent.customCategory)}
@@ -599,9 +646,24 @@ export const HistoryTrackingView: React.FC<HistoryTrackingViewProps> = ({
           isOpen={Boolean(editingReport)}
           onClose={() => setEditingReport(null)}
           currentUserName={currentUserName}
+          onSaveWarning={(warning, savedReport) => {
+            setEditSyncFeedback({
+              reportId: savedReport.id,
+              ticketNumber: formatReportTicketNumber(savedReport),
+              title: savedReport.title,
+              warning,
+            });
+          }}
           onSave={async (updated) => {
             const res = await onEditReport(updated);
             if (res.success) {
+              const confirmed = res.report || updated;
+              setEditSyncFeedback({
+                reportId: confirmed.id,
+                ticketNumber: formatReportTicketNumber(confirmed),
+                title: confirmed.title,
+                ...(res.warning ? { warning: res.warning } : {}),
+              });
               setEditingReport(null);
             }
             return res;

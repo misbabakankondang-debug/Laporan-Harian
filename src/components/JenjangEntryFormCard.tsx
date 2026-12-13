@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -24,6 +24,7 @@ import {
   ReportEntryMode,
   ReportJenjangEntry,
   ReportPriority,
+  ReportStudentIncident,
   StudentRecord,
 } from '../types/report';
 import { StudentInvolvementSection } from './StudentInvolvementSection';
@@ -73,7 +74,10 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
   onRemove,
   compact = false,
 }) => {
-  const checklistAnswers = normalizeChecklistAnswers(entry.checklistAnswers);
+  const checklistAnswers = useMemo(
+    () => normalizeChecklistAnswers(entry.checklistAnswers, entry.jenjang),
+    [entry.checklistAnswers, entry.jenjang]
+  );
   const selectedDormitories = normalizeDormitoryTypes(
     entry.dormitoryTypes,
     entry.dormitoryType
@@ -106,7 +110,7 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
 
   useEffect(() => {
     const allPhotos = checklistAnswers.flatMap((q) =>
-      Array.isArray(q.attachments) ? q.attachments : []
+      q.answer === 'ya' && Array.isArray(q.attachments) ? q.attachments : []
     );
     const missingPaths = allPhotos.filter(
       (att) =>
@@ -194,10 +198,17 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
       const filteredStudents = (entry.involvedStudents || []).filter(
         (s) => nextJenjang && s.jenjang === nextJenjang
       );
+      const filteredChecklistAnswers = checklistAnswers.map((q) => ({
+        ...q,
+        involvedStudents: (q.involvedStudents || []).filter(
+          (s) => nextJenjang && s.jenjang === nextJenjang
+        ),
+      }));
       onChange({
         ...entry,
         jenjang: nextJenjang,
         involvedStudents: filteredStudents,
+        checklistAnswers: filteredChecklistAnswers,
       });
       return;
     }
@@ -231,7 +242,8 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
             ...item,
             answer,
             description: answer === 'tidak' ? '' : item.description || '',
-            attachments: answer === 'tidak' ? [] : item.attachments || [],
+            attachments: item.attachments || [],
+            involvedStudents: item.involvedStudents || [],
           }
         : item
     );
@@ -260,6 +272,27 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
   const handleChecklistDescriptionChange = (questionIndex: number, description: string) => {
     const nextAnswers = checklistAnswers.map((item) =>
       item.questionIndex === questionIndex ? { ...item, description } : item
+    );
+    onChange({
+      ...entry,
+      checklistAnswers: nextAnswers,
+      hasYesAnswer: nextAnswers.some((item) => item.answer === 'ya'),
+    });
+  };
+
+  const handleChecklistStudentsChange = (
+    questionIndex: number,
+    nextStudents: ReportStudentIncident[]
+  ) => {
+    const taggedStudents = nextStudents.map((st) => ({
+      ...st,
+      questionIndex,
+      questionEntryId: `${entry.id}::q${questionIndex}`,
+    }));
+    const nextAnswers = checklistAnswers.map((item) =>
+      item.questionIndex === questionIndex
+        ? { ...item, involvedStudents: taggedStudents }
+        : item
     );
     onChange({
       ...entry,
@@ -353,7 +386,10 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
 
       if (processedAttachments.length > 0) {
         const latest = latestEntryRef.current;
-        const latestNormalized = normalizeChecklistAnswers(latest.checklistAnswers);
+        const latestNormalized = normalizeChecklistAnswers(
+          latest.checklistAnswers,
+          latest.jenjang
+        );
         const latestTarget = latestNormalized.find((q) => q.questionIndex === questionIndex);
 
         if (latestTarget && latestTarget.answer === 'ya') {
@@ -391,19 +427,24 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
       if (errorMessages.length > 0) {
         setPhotoErrors((prev) => ({
           ...prev,
-          [questionIndex]: `${errorMessages.join(' ')} Foto yang gagal tidak disertakan; laporan tetap dapat dikirim.`,
+          [questionIndex]: replacePhotoId
+            ? `${errorMessages.join(' ')} Foto sebelumnya tetap dipertahankan.`
+            : `${errorMessages.join(' ')} Foto yang gagal tidak disertakan; laporan tetap dapat dikirim.`,
         }));
       }
 
       if (failedUploadNames.length > 0) {
         const failedList = failedUploadNames.map((n) => `"${n}"`).join(', ');
-        const partialSuffix =
-          processedAttachments.length > 0
-            ? ` (${processedAttachments.length} foto lain berhasil diunggah dan dipertahankan).`
-            : ' Anda tetap dapat mengirim laporan tanpa foto tersebut.';
+        const partialSuffix = replacePhotoId
+          ? ' Foto sebelumnya tetap dipertahankan.'
+          : processedAttachments.length > 0
+          ? ` (${processedAttachments.length} foto lain berhasil diunggah dan dipertahankan).`
+          : ' Anda tetap dapat mengirim laporan tanpa foto tersebut.';
         setPhotoNotices((prev) => ({
           ...prev,
-          [questionIndex]: `Foto ${failedList} gagal diunggah ke Supabase Storage dan tidak akan disertakan dalam laporan.${partialSuffix}`,
+          [questionIndex]: replacePhotoId
+            ? `Foto pengganti ${failedList} gagal diunggah ke Supabase Storage.${partialSuffix}`
+            : `Foto ${failedList} gagal diunggah ke Supabase Storage dan tidak akan disertakan dalam laporan.${partialSuffix}`,
         }));
       } else if (processedAttachments.length > 0 && errorMessages.length === 0) {
         setPhotoNotices((prev) => {
@@ -459,6 +500,10 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
         errors.checklistDescriptions ||
         errors.checklistAttachments ||
         (errors.missingYesDescriptionIndices && errors.missingYesDescriptionIndices.length > 0) ||
+        (errors.yesInvolvedStudentsSummaries &&
+          Object.keys(errors.yesInvolvedStudentsSummaries).length > 0) ||
+        (errors.yesInvolvedStudentErrors &&
+          Object.keys(errors.yesInvolvedStudentErrors).length > 0) ||
         errors.incidentDescription ||
         errors.involvedStudentsSummary ||
         (errors.involvedStudentErrors && Object.keys(errors.involvedStudentErrors).length > 0))
@@ -803,6 +848,14 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
                 const yesAttError =
                   photoErrors[item.questionIndex] ||
                   errors?.yesAttachmentErrors?.[item.questionIndex];
+                const yesStudentSummaryErr =
+                  errors?.yesInvolvedStudentsSummaries?.[item.questionIndex];
+                const yesStudentRowErr =
+                  errors?.yesInvolvedStudentErrors?.[item.questionIndex];
+                const hasYesStudentErr = Boolean(
+                  yesStudentSummaryErr ||
+                    (yesStudentRowErr && Object.keys(yesStudentRowErr).length > 0)
+                );
                 const isYes = item.answer === 'ya';
                 const photos = Array.isArray(item.attachments) ? item.attachments : [];
                 const isUploadingThisQ = Boolean(uploadingQuestions[item.questionIndex]);
@@ -811,7 +864,7 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
                   <div
                     key={item.questionIndex}
                     className={`py-3 px-2.5 rounded-lg space-y-2.5 ${
-                      isUnanswered || yesDescError || yesAttError
+                      isUnanswered || yesDescError || yesAttError || hasYesStudentErr
                         ? 'bg-rose-50/70 border border-rose-200 my-1'
                         : isYes
                           ? 'bg-amber-50/40 my-1'
@@ -1100,6 +1153,28 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
                             </div>
                           )}
                         </div>
+
+                        {/* Data Peserta Didik yang Terlibat Khusus Pertanyaan Ya Ini (Opsional) */}
+                        <StudentInvolvementSection
+                          entryJenjang={entry.jenjang}
+                          entryId={entry.id}
+                          questionIndex={item.questionIndex}
+                          involvedStudents={
+                            Array.isArray(item.involvedStudents) ? item.involvedStudents : []
+                          }
+                          students={students}
+                          errors={
+                            hasYesStudentErr
+                              ? {
+                                  involvedStudentsSummary: yesStudentSummaryErr,
+                                  involvedStudentErrors: yesStudentRowErr,
+                                }
+                              : undefined
+                          }
+                          onChange={(nextStudents) =>
+                            handleChecklistStudentsChange(item.questionIndex, nextStudents)
+                          }
+                        />
                       </div>
                     )}
                   </div>
@@ -1117,7 +1192,7 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
                       Terdapat {yesCount} jawaban &ldquo;Ya&rdquo; yang memerlukan perhatian pimpinan
                     </p>
                     <p className="text-[11px] text-amber-800 mt-0.5">
-                      Pastikan deskripsi kondisi diisi pada setiap pertanyaan Ya. Foto eviden bersifat opsional (maksimal 2 foto per pertanyaan Ya).
+                      Pastikan deskripsi kondisi diisi pada setiap pertanyaan Ya. Foto eviden dan data peserta didik yang terlibat bersifat opsional.
                     </p>
                   </div>
                 </div>
@@ -1132,53 +1207,77 @@ export const JenjangEntryFormCard: React.FC<JenjangEntryFormCardProps> = ({
                 </div>
               )
             )}
+
+            {Array.isArray(entry.involvedStudents) && entry.involvedStudents.length > 0 && (
+              <StudentInvolvementSection
+                entryJenjang={entry.jenjang}
+                entryId={entry.id}
+                legacyNotice={
+                  hasYes
+                    ? 'Catatan siswa lama tersimpan pada tingkat entri jenjang (tidak dipindahkan otomatis karena terdapat lebih dari satu pertanyaan Ya atau data historis terpisah). Data siswa tetap dapat ditinjau, diedit, atau dipindahkan manual ke pertanyaan Ya terkait.'
+                    : 'Catatan laporan lama pada tingkat entri jenjang (seluruh checklist bernilai Tidak). Data siswa tetap dapat ditinjau atau diedit tanpa memaksa perubahan jawaban menjadi Ya.'
+                }
+                involvedStudents={entry.involvedStudents}
+                students={students}
+                errors={errors}
+                onChange={(nextStudents) =>
+                  onChange({
+                    ...entry,
+                    involvedStudents: nextStudents,
+                  })
+                }
+              />
+            )}
           </div>
         )}
 
         {/* MODE B: LAPORAN KEJADIAN LAINNYA */}
         {entry.mode === 'other' && (
-          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="block text-xs sm:text-sm font-medium text-slate-700">
-                Deskripsi Kejadian ({entry.jenjang || 'Jenjang'} · {dormDisplayLabel || 'Asrama'}) <span className="text-rose-500">*</span>
-              </label>
-              <span className="text-[11px] text-slate-400 font-mono tabular-nums">
-                {(entry.incidentDescription || '').length} karakter
-              </span>
+          <div className="space-y-3">
+            <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs sm:text-sm font-medium text-slate-700">
+                  Deskripsi Kejadian ({entry.jenjang || 'Jenjang'} · {dormDisplayLabel || 'Asrama'}) <span className="text-rose-500">*</span>
+                </label>
+                <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  {(entry.incidentDescription || '').length} karakter
+                </span>
+              </div>
+              <textarea
+                rows={4}
+                value={entry.incidentDescription || ''}
+                onChange={(e) => handleFieldChange('incidentDescription', e.target.value)}
+                placeholder="Jelaskan secara rinci kejadian, waktu, pihak terkait, serta tindak lanjut awal..."
+                className={`w-full px-3.5 py-2.5 rounded-lg border text-xs sm:text-sm transition focus:outline-hidden ${
+                  errors?.incidentDescription
+                    ? 'border-rose-400 focus:ring-2 focus:ring-rose-500/20 bg-rose-50/20'
+                    : 'border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20'
+                }`}
+              />
+              {errors?.incidentDescription && (
+                <p className="text-xs text-rose-600 mt-1 flex items-center gap-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{errors.incidentDescription}</span>
+                </p>
+              )}
             </div>
-            <textarea
-              rows={4}
-              value={entry.incidentDescription || ''}
-              onChange={(e) => handleFieldChange('incidentDescription', e.target.value)}
-              placeholder="Jelaskan secara rinci kejadian, waktu, pihak terkait, serta tindak lanjut awal..."
-              className={`w-full px-3.5 py-2.5 rounded-lg border text-xs sm:text-sm transition focus:outline-hidden ${
-                errors?.incidentDescription
-                  ? 'border-rose-400 focus:ring-2 focus:ring-rose-500/20 bg-rose-50/20'
-                  : 'border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20'
-              }`}
+
+            {/* DATA PESERTA DIDIK YANG TERLIBAT (OPSIONAL · MODE B) */}
+            <StudentInvolvementSection
+              entryJenjang={entry.jenjang}
+              entryId={entry.id}
+              involvedStudents={Array.isArray(entry.involvedStudents) ? entry.involvedStudents : []}
+              students={students}
+              errors={errors}
+              onChange={(nextStudents) =>
+                onChange({
+                  ...entry,
+                  involvedStudents: nextStudents,
+                })
+              }
             />
-            {errors?.incidentDescription && (
-              <p className="text-xs text-rose-600 mt-1 flex items-center gap-1">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>{errors.incidentDescription}</span>
-              </p>
-            )}
           </div>
         )}
-
-        {/* DATA SISWA YANG TERLIBAT (OPSIONAL · TERSEDIA PADA MODE A MAUPUN MODE B) */}
-        <StudentInvolvementSection
-          entryJenjang={entry.jenjang}
-          involvedStudents={Array.isArray(entry.involvedStudents) ? entry.involvedStudents : []}
-          students={students}
-          errors={errors}
-          onChange={(nextStudents) =>
-            onChange({
-              ...entry,
-              involvedStudents: nextStudents,
-            })
-          }
-        />
       </div>
 
       {/* Modal Preview Perbesar Foto Sebelum Simpan */}

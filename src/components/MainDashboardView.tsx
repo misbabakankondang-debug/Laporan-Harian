@@ -205,7 +205,7 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = ({
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-emerald-50 mt-1.5 leading-relaxed max-w-2xl drop-shadow-xs">
-                Platform terpadu pemantauan berita harian, pencatatan insiden siswa, asesmen kedisiplinan, serta pelaporan resmi terintegerasi ke Kementerian Sosial Republik Indonesia.
+                Platform terpadu pemantauan berita harian, pencatatan insiden siswa, asesmen kedisiplinan, serta pelaporan resmi Tim Wali Asuh/Asrama/Keamanan kepada Kepala Sekolah Rakyat Terintegerasi 1 Sumedang
               </p>
             </div>
           </div>
@@ -785,7 +785,7 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = ({
               SOP Pelaporan Harian SIBAHAR
             </h4>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Setiap peristiwa kedisiplinan, kegiatan asrama, kesehatan siswa, maupun laporan nihil wajib dicatat sebelum pukul 17:00 WIB untuk rekapitulasi Kepala Sekolah dan Kementerian Sosial RI.
+              Setiap peristiwa kedisiplinan, kegiatan asrama, kesehatan siswa, maupun laporan nihil wajib dicatat sesudah melaksanakan Shift ataupun WFO, sebagai bahan rekapitulasi dan pelaporan oleh Kepala Sekolah kepada Kementerian Sosial RI.
             </p>
           </div>
         </div>
@@ -795,16 +795,11 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = ({
             <PhoneCall className="w-5 h-5" />
           </div>
           <div className="space-y-1 flex-1">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs sm:text-sm font-bold text-slate-900">
-                Help Desk &amp; Meja Siaga Darurat
-              </h4>
-              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold">
-                Aktif 24 Jam
-              </span>
-            </div>
+            <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+              Help Desk
+            </h4>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Hubungi ekstensi resmi: <strong className="font-mono text-emerald-800">{appSettings.helpDeskNumber || '8800 / 8801'}</strong> untuk eskalasi darurat medis, sarpras asrama, atau keamanan siswa.
+              Hubungi admin SIBAHAR melalui WhatsApp <strong className="font-mono text-emerald-800">082118333614</strong> (Igar N/Wali Asrama) untuk kendala setiap akun atau untuk penambahan akun.
             </p>
           </div>
         </div>

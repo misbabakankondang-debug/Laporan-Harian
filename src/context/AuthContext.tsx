@@ -1145,8 +1145,16 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
           updatedUser = mapDbProfileToUserProfile(updatedRow);
 
-          // Sinkronkan pembaruan nama/NIP/unit ke laporan milik pengguna ini saja (berdasarkan user_id)
-          if (updates.name !== undefined || updates.nip !== undefined || updates.department !== undefined) {
+          // Sinkronkan pembaruan nama/NIP/unit ke laporan di Supabase HANYA jika Admin mengubah profil miliknya sendiri
+          // (kebijakan RLS & protect_reports_followup_fields melarang mengubah reporter_*/pic_* laporan staf lain)
+          const activeActorId = currentUserRef.current?.id;
+          const isSelfProfileUpdate = Boolean(
+            activeActorId && isUuid(activeActorId) && activeActorId === targetUuid
+          );
+          if (
+            isSelfProfileUpdate &&
+            (updates.name !== undefined || updates.nip !== undefined || updates.department !== undefined)
+          ) {
             const repPayload: Record<string, any> = { updated_at: new Date().toISOString() };
             if (updates.name !== undefined) {
               repPayload.reporter_name = nextName;
@@ -1159,7 +1167,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             if (updates.department !== undefined) {
               repPayload.reporter_dept = nextDept;
             }
-            await client.from('reports').update(repPayload).eq('user_id', targetUuid);
+            const { error: repSyncErr } = await client
+              .from('reports')
+              .update(repPayload)
+              .eq('user_id', targetUuid);
+            if (repSyncErr) {
+              console.warn('Supabase sync report on self admin profile update warning:', repSyncErr.message);
+            }
           }
         } else if (!String(targetUser.id || '').startsWith('usr-')) {
           return {

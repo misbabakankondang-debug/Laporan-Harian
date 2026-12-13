@@ -11,13 +11,20 @@ import { EntryValidationErrors } from '../utils/formatters';
 
 interface StudentInvolvementSectionProps {
   entryJenjang: JenjangType | '';
+  entryId?: string;
+  questionIndex?: number;
+  legacyNotice?: string;
   involvedStudents: ReportStudentIncident[];
   students: StudentRecord[];
   errors?: EntryValidationErrors;
   onChange: (nextList: ReportStudentIncident[]) => void;
 }
 
-const createBlankInvolvedStudent = (jenjang: JenjangType): ReportStudentIncident => ({
+const createBlankInvolvedStudent = (
+  jenjang: JenjangType,
+  questionIndex?: number,
+  entryId?: string
+): ReportStudentIncident => ({
   id: `rs-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 7)}`,
   studentId: '',
   studentName: '',
@@ -28,10 +35,15 @@ const createBlankInvolvedStudent = (jenjang: JenjangType): ReportStudentIncident
   customCategory: '',
   description: '',
   isStudentActiveAtSelection: true,
+  ...(questionIndex ? { questionIndex } : {}),
+  ...(questionIndex && entryId ? { questionEntryId: `${entryId}::q${questionIndex}` } : {}),
 });
 
 export const StudentInvolvementSection: React.FC<StudentInvolvementSectionProps> = ({
   entryJenjang,
+  entryId,
+  questionIndex,
+  legacyNotice,
   involvedStudents,
   students,
   errors,
@@ -59,7 +71,10 @@ export const StudentInvolvementSection: React.FC<StudentInvolvementSectionProps>
 
   const handleAddRow = () => {
     if (!entryJenjang) return;
-    onChange([...involvedStudents, createBlankInvolvedStudent(entryJenjang)]);
+    onChange([
+      ...involvedStudents,
+      createBlankInvolvedStudent(entryJenjang, questionIndex, entryId),
+    ]);
   };
 
   const getRowKey = (st: ReportStudentIncident, idx: number) => st.id || `row-${idx}`;
@@ -125,12 +140,26 @@ export const StudentInvolvementSection: React.FC<StudentInvolvementSectionProps>
   };
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+    <div
+      className={`bg-white rounded-xl border space-y-3 ${
+        questionIndex ? 'border-amber-200/90 p-3' : 'border-slate-200 p-4'
+      }`}
+    >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-2.5 border-b border-slate-100">
         <div>
-          <h4 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
+          <h4 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
             <Users className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span>Data Siswa yang Terlibat (Opsional)</span>
+            <span>Data Peserta Didik yang Terlibat (Opsional)</span>
+            {questionIndex && (
+              <span className="font-mono text-[10.5px] bg-amber-50 text-amber-900 border border-amber-200 px-1.5 py-0.5 rounded">
+                Pertanyaan No. {questionIndex}
+              </span>
+            )}
+            {!questionIndex && legacyNotice && (
+              <span className="font-mono text-[10.5px] bg-slate-100 text-slate-700 border border-slate-300 px-1.5 py-0.5 rounded">
+                Riwayat Tingkat Entri Lama
+              </span>
+            )}
             {involvedStudents.length > 0 && (
               <span className="font-mono text-[11px] bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded">
                 {involvedStudents.length} Siswa
@@ -138,8 +167,19 @@ export const StudentInvolvementSection: React.FC<StudentInvolvementSectionProps>
             )}
           </h4>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            Tambahkan apabila laporan ini melibatkan satu atau lebih siswa aktif pada jenjang{' '}
-            <strong className="text-slate-700">{entryJenjang || 'terpilih'}</strong>. Kosongkan jika tidak ada siswa terlibat.
+            {questionIndex ? (
+              <>
+                Tambahkan apabila temuan pada Pertanyaan No. {questionIndex} melibatkan satu atau lebih siswa aktif jenjang{' '}
+                <strong className="text-slate-700">{entryJenjang || 'terpilih'}</strong>. Kosongkan jika berkaitan dengan fasilitas atau kondisi lingkungan.
+              </>
+            ) : legacyNotice ? (
+              <span>{legacyNotice}</span>
+            ) : (
+              <>
+                Tambahkan apabila laporan ini melibatkan satu atau lebih siswa aktif pada jenjang{' '}
+                <strong className="text-slate-700">{entryJenjang || 'terpilih'}</strong>. Kosongkan jika tidak ada siswa terlibat.
+              </>
+            )}
           </p>
         </div>
 

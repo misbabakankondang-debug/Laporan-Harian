@@ -1876,8 +1876,9 @@ export const mapReportItemToDbRow = (item: ReportItem, userId: string, userRole:
   };
 };
 
-// Helper: Catat riwayat ke tabel audit_logs
-export async function logAuditEvent(params: {
+// Helper nonaktif (kompatibilitas): pencatatan audit laporan kini dilakukan langsung oleh trigger database
+// public.audit_report_lifecycle() pada public.reports, sedangkan aksi admin dicatat via service_role / RPC tepercaya.
+export async function logAuditEvent(_params: {
   userId?: string;
   userRole?: string;
   userName?: string;
@@ -1889,23 +1890,7 @@ export async function logAuditEvent(params: {
   resourceId?: string;
   details?: any;
 }): Promise<void> {
-  const client = getSupabaseClient();
-  if (!client) return;
-
-  try {
-    await client.from('audit_logs').insert({
-      user_id: params.userId || null,
-      user_role: params.userRole || null,
-      user_name: params.userName || params.userEmail || null,
-      action: params.action,
-      entity_type: params.entityType || params.resourceType || 'general',
-      entity_id: params.entityId || params.resourceId || 'unknown',
-      details: params.details || null,
-      created_at: new Date().toISOString(),
-    });
-  } catch (err) {
-    console.warn('Gagal mencatat audit log ke Supabase:', err);
-  }
+  return;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2213,6 +2198,17 @@ export async function submitReportToSupabase(
     const savedReport = mapDbReportToReportItem(data);
     const syncResult = await syncReportStudentsInSupabase(client, savedReport);
 
+    if (!syncResult.success) {
+      return {
+        success: false,
+        report: savedReport,
+        error:
+          syncResult.error ||
+          syncResult.warning ||
+          'Laporan utama tersimpan, tetapi sinkronisasi keterlibatan siswa gagal. Silakan periksa kembali siswa terkait dan simpan ulang.',
+      };
+    }
+
     return {
       success: true,
       report: savedReport,
@@ -2411,6 +2407,17 @@ export async function updateReportInSupabase(
 
     const savedReport = mapDbReportToReportItem(data);
     const syncResult = await syncReportStudentsInSupabase(client, savedReport);
+
+    if (!syncResult.success) {
+      return {
+        success: false,
+        report: savedReport,
+        error:
+          syncResult.error ||
+          syncResult.warning ||
+          'Perubahan laporan utama tersimpan, tetapi sinkronisasi keterlibatan siswa gagal. Silakan periksa kembali siswa terkait dan simpan ulang.',
+      };
+    }
 
     return {
       success: true,
@@ -3208,6 +3215,12 @@ export const mapDbReportStudentToHistoryRecord = (
   const category = normalizeStudentIncidentCategory(row?.incident_category) || 'Lainnya';
   const jenjang = normalizeJenjangType(row?.jenjang) || 'SRD';
   const gender = normalizeStudentGender(row?.student_gender_snapshot) || 'Laki-laki';
+  const parsedQIdx = Number(row?.question_index);
+  const questionIndex = Number.isFinite(parsedQIdx) && parsedQIdx > 0 ? parsedQIdx : undefined;
+  const questionEntryId =
+    typeof row?.question_entry_id === 'string' && row.question_entry_id.trim()
+      ? row.question_entry_id.trim()
+      : undefined;
   return {
     id: String(row?.id || ''),
     reportId: String(row?.report_id || ''),
@@ -3224,6 +3237,8 @@ export const mapDbReportStudentToHistoryRecord = (
         ? row.report_status_snapshot.trim()
         : undefined,
     entryId: String(row?.entry_id || ''),
+    ...(questionIndex ? { questionIndex } : {}),
+    ...(questionEntryId ? { questionEntryId } : {}),
     studentId: String(row?.student_id || ''),
     studentName: normalizeTextWhitespace(String(row?.student_name_snapshot || '')),
     gender,
@@ -3284,25 +3299,82 @@ export async function fetchReportStudentIncidentsFromSupabase(
   }
 }
 
-async function fetchExistingReportStudentKeys(
+function isMissingQuestionIndexColumnError(error: any): boolean {
+  if (!error) return false;
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('question_index') ||
+    msg.includes('question_entry_id')
+  );
+}
+
+function isMissingSyncReportStudentsRpcError(error: any): boolean {
+  if (!error) return false;
+  const code = String(error?.code || '').toUpperCase();
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    (msg.includes('sync_report_students_for_report') &&
+      (msg.includes('could not find') || msg.includes('does not exist')))
+  );
+}
+
+export function buildReportStudentLinkKey(
+  entryId: string,
+  studentId: string,
+  questionIndex?: number | null,
+  supportsQuestionIndex = true
+): string {
+  const cleanEntry = String(entryId || '').trim();
+  const cleanStudent = String(studentId || '').trim();
+  if (!supportsQuestionIndex) {
+    return `${cleanEntry}::${cleanStudent}`;
+  }
+  const parsed = Number(questionIndex);
+  const qIdx = Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 0;
+  return `${cleanEntry}::q${qIdx}::${cleanStudent}`;
+}
+
+export async function fetchExistingReportStudentKeys(
   client: any,
   reportId: string
 ): Promise<string[]> {
   if (!client || !reportId) return [];
   try {
-    const { data, error } = await client
+    const probe = await client
       .from('report_students')
-      .select('entry_id, student_id')
+      .select('entry_id, student_id, question_index')
       .eq('report_id', reportId);
 
-    if (error || !Array.isArray(data)) return [];
-    return data.map((row: any) => `${String(row.entry_id)}::${String(row.student_id)}`);
+    if (!probe.error && Array.isArray(probe.data)) {
+      return probe.data.map((row: any) =>
+        buildReportStudentLinkKey(row.entry_id, row.student_id, row.question_index, true)
+      );
+    }
+
+    if (probe.error && isMissingQuestionIndexColumnError(probe.error)) {
+      const { data, error } = await client
+        .from('report_students')
+        .select('entry_id, student_id')
+        .eq('report_id', reportId);
+
+      if (error || !Array.isArray(data)) return [];
+      return data.map((row: any) =>
+        buildReportStudentLinkKey(row.entry_id, row.student_id, 0, false)
+      );
+    }
+
+    return [];
   } catch {
     return [];
   }
 }
 
-async function precheckReportStudentsBeforeSave(
+export async function precheckReportStudentsBeforeSave(
   client: any,
   entries: ReportItem['entries'],
   existingKeys: string[]
@@ -3323,12 +3395,51 @@ async function precheckReportStudentsBeforeSave(
     }
 
     const existingSet = new Set(existingKeys);
+    const hasPerQuestionKeys = existingKeys.some((k) => k.includes('::q'));
+    const resolveLinkKey = (row: (typeof involved)[number]) =>
+      buildReportStudentLinkKey(
+        row.entryId,
+        row.item.studentId,
+        row.questionIndex,
+        hasPerQuestionKeys
+      );
+
+    const targetKeySet = new Set(involved.map(resolveLinkKey));
+    const promotedKeys = new Set<string>();
+
+    if (hasPerQuestionKeys) {
+      const newQnByEntryStudent = new Map<string, string[]>();
+      for (const row of involved) {
+        const qIdx =
+          Number.isFinite(Number(row.questionIndex)) && Number(row.questionIndex) > 0
+            ? Math.trunc(Number(row.questionIndex))
+            : 0;
+        if (qIdx <= 0) continue;
+        const linkKey = resolveLinkKey(row);
+        if (existingSet.has(linkKey)) continue;
+        const pairKey = `${row.entryId}::${row.item.studentId}`;
+        const list = newQnByEntryStudent.get(pairKey) || [];
+        list.push(linkKey);
+        newQnByEntryStudent.set(pairKey, list);
+      }
+
+      for (const [pairKey, targetLinks] of newQnByEntryStudent.entries()) {
+        if (targetLinks.length !== 1) continue;
+        const [entryId, studentId] = pairKey.split('::');
+        const q0Key = buildReportStudentLinkKey(entryId, studentId, 0, true);
+        if (existingSet.has(q0Key) && !targetKeySet.has(q0Key)) {
+          promotedKeys.add(targetLinks[0]);
+        }
+      }
+    }
+
     const newlyLinkedIds = Array.from(
       new Set(
         involved
-          .filter(
-            (row) => !existingSet.has(`${row.entryId}::${row.item.studentId}`)
-          )
+          .filter((row) => {
+            const key = resolveLinkKey(row);
+            return !existingSet.has(key) && !promotedKeys.has(key);
+          })
           .map((row) => row.item.studentId)
       )
     );
@@ -3352,8 +3463,8 @@ async function precheckReportStudentsBeforeSave(
     });
 
     for (const row of involved) {
-      const linkKey = `${row.entryId}::${row.item.studentId}`;
-      if (existingSet.has(linkKey)) continue;
+      const linkKey = resolveLinkKey(row);
+      if (existingSet.has(linkKey) || promotedKeys.has(linkKey)) continue;
 
       const dbStudent = rowMap.get(row.item.studentId);
       if (!dbStudent) {
@@ -3376,53 +3487,181 @@ async function precheckReportStudentsBeforeSave(
 export async function syncReportStudentsInSupabase(
   client: any,
   report: ReportItem
-): Promise<{ success: boolean; warning?: string }> {
+): Promise<{ success: boolean; error?: string; warning?: string }> {
   if (!client || !report?.id) {
-    return { success: true };
+    return {
+      success: false,
+      error: 'Koneksi Supabase atau ID laporan tidak tersedia untuk menyinkronkan siswa.',
+    };
   }
 
   const involved = getReportInvolvedStudents({ entries: report.entries });
+  const rpcItems: Array<Record<string, any>> = [];
+  const rpcSeenKeys = new Set<string>();
+
+  for (const row of involved) {
+    const st: ReportStudentIncident = row.item;
+    if (!st.studentId || !st.incidentCategory) continue;
+    const qIdx =
+      Number.isFinite(Number(row.questionIndex)) && Number(row.questionIndex) > 0
+        ? Math.trunc(Number(row.questionIndex))
+        : 0;
+    const key = buildReportStudentLinkKey(row.entryId, st.studentId, qIdx, true);
+    if (rpcSeenKeys.has(key)) continue;
+    rpcSeenKeys.add(key);
+
+    rpcItems.push({
+      entry_id: row.entryId,
+      question_index: qIdx,
+      student_id: st.studentId,
+      jenjang: row.entryJenjang,
+      incident_category: st.incidentCategory,
+      custom_category:
+        st.incidentCategory === 'Lainnya'
+          ? normalizeTextWhitespace(st.customCategory || '') || null
+          : null,
+      incident_description: String(st.description || '').trim(),
+    });
+  }
 
   try {
-    const { data: existingRows, error: fetchErr } = await client
-      .from('report_students')
-      .select('id, entry_id, student_id')
-      .eq('report_id', report.id);
+    if (typeof client.rpc === 'function') {
+      const { data: rpcData, error: rpcErr } = await client.rpc(
+        'sync_report_students_for_report',
+        {
+          p_report_id: report.id,
+          p_items: rpcItems,
+        }
+      );
 
-    if (fetchErr) {
-      if (isMissingStudentTableError(fetchErr) && involved.length === 0) {
+      if (!rpcErr) {
+        if (rpcData && rpcData.success === false) {
+          return {
+            success: false,
+            error:
+              String(rpcData.error || '').trim() ||
+              'Gagal menyinkronkan keterlibatan siswa di database.',
+          };
+        }
         return { success: true };
       }
-      return {
-        success: false,
-        warning: formatSupabaseStudentError(fetchErr, 'menyinkronkan data siswa laporan'),
-      };
+
+      if (!isMissingSyncReportStudentsRpcError(rpcErr)) {
+        if (isMissingStudentTableError(rpcErr) && rpcItems.length === 0) {
+          return { success: true };
+        }
+        return {
+          success: false,
+          error: formatSupabaseStudentError(rpcErr, 'menyinkronkan keterlibatan siswa'),
+        };
+      }
     }
 
-    const existingMap = new Map<string, { id: string; entry_id: string; student_id: string }>();
-    (Array.isArray(existingRows) ? existingRows : []).forEach((row: any) => {
-      const key = `${String(row.entry_id)}::${String(row.student_id)}`;
+    // Fallback khusus bila DB belum menjalankan migrasi 20261212 (RPC sync_report_students_for_report belum ada)
+    let supportsQuestionIndex = true;
+    let existingRows: any[] = [];
+
+    const probeRes = await client
+      .from('report_students')
+      .select('id, entry_id, student_id, question_index')
+      .eq('report_id', report.id);
+
+    if (probeRes.error) {
+      if (isMissingQuestionIndexColumnError(probeRes.error)) {
+        supportsQuestionIndex = false;
+      } else {
+        if (isMissingStudentTableError(probeRes.error) && involved.length === 0) {
+          return { success: true };
+        }
+        return {
+          success: false,
+          error: formatSupabaseStudentError(probeRes.error, 'menyinkronkan data siswa laporan'),
+        };
+      }
+    } else {
+      existingRows = Array.isArray(probeRes.data) ? probeRes.data : [];
+    }
+
+    if (!supportsQuestionIndex) {
+      const fallbackRes = await client
+        .from('report_students')
+        .select('id, entry_id, student_id')
+        .eq('report_id', report.id);
+      if (fallbackRes.error) {
+        if (isMissingStudentTableError(fallbackRes.error) && involved.length === 0) {
+          return { success: true };
+        }
+        return {
+          success: false,
+          error: formatSupabaseStudentError(
+            fallbackRes.error,
+            'menyinkronkan data siswa laporan'
+          ),
+        };
+      }
+      existingRows = Array.isArray(fallbackRes.data) ? fallbackRes.data : [];
+    }
+
+    const existingMap = new Map<
+      string,
+      { id: string; entry_id: string; student_id: string; question_index: number }
+    >();
+    existingRows.forEach((row: any) => {
+      const qIdx = supportsQuestionIndex ? Number(row.question_index) || 0 : 0;
+      const key = buildReportStudentLinkKey(
+        row.entry_id,
+        row.student_id,
+        qIdx,
+        supportsQuestionIndex
+      );
       existingMap.set(key, {
         id: String(row.id),
         entry_id: String(row.entry_id),
         student_id: String(row.student_id),
+        question_index: qIdx,
       });
     });
 
     const toUpdate: Array<{ id: string; payload: Record<string, any> }> = [];
     const toInsert: Array<Record<string, any>> = [];
+    const seenKeys = new Set<string>();
+    const unmigratedConflictNames: string[] = [];
 
     for (const row of involved) {
       const st: ReportStudentIncident = row.item;
       if (!st.studentId || !st.incidentCategory) continue;
-      const key = `${row.entryId}::${st.studentId}`;
 
-      const baseRow = {
+      const qIdx =
+        Number.isFinite(Number(row.questionIndex)) && Number(row.questionIndex) > 0
+          ? Math.trunc(Number(row.questionIndex))
+          : 0;
+      const key = buildReportStudentLinkKey(
+        row.entryId,
+        st.studentId,
+        qIdx,
+        supportsQuestionIndex
+      );
+
+      if (seenKeys.has(key)) {
+        if (!supportsQuestionIndex && st.studentName) {
+          unmigratedConflictNames.push(`${st.studentName} (Pertanyaan No. ${qIdx || '-'})`);
+        }
+        continue;
+      }
+      seenKeys.add(key);
+
+      const baseRow: Record<string, any> = {
         report_id: report.id,
         report_number_snapshot: formatReportTicketNumber(report) || null,
         report_title_snapshot: report.title || null,
         report_status_snapshot: report.status || 'menunggu',
         entry_id: row.entryId,
+        ...(supportsQuestionIndex
+          ? {
+              question_index: qIdx,
+              question_entry_id: qIdx > 0 ? `${row.entryId}::q${qIdx}` : null,
+            }
+          : {}),
         student_id: st.studentId,
         jenjang: row.entryJenjang,
         student_name_snapshot: normalizeTextWhitespace(st.studentName),
@@ -3443,7 +3682,6 @@ export async function syncReportStudentsInSupabase(
 
       const existing = existingMap.get(key);
       if (existing) {
-        // Snapshot identitas siswa, relasi laporan, dan jenjang bersifat immutable saat UPDATE
         toUpdate.push({
           id: existing.id,
           payload: {
@@ -3464,6 +3702,25 @@ export async function syncReportStudentsInSupabase(
       }
     }
 
+    const obsoleteRowsCount = existingRows.filter((row: any) => {
+      const qIdx = supportsQuestionIndex ? Number(row.question_index) || 0 : 0;
+      const key = buildReportStudentLinkKey(
+        row.entry_id,
+        row.student_id,
+        qIdx,
+        supportsQuestionIndex
+      );
+      return !seenKeys.has(key);
+    }).length;
+
+    if (obsoleteRowsCount > 0) {
+      return {
+        success: false,
+        error:
+          'Fungsi sinkronisasi database (sync_report_students_for_report) belum diterapkan di Supabase. Jalankan migrasi SQL terbaru agar penghapusan atau perubahan keterlibatan siswa dapat tersinkron penuh tanpa menyisakan data lama.',
+      };
+    }
+
     for (const item of toUpdate) {
       const { error: updErr } = await client
         .from('report_students')
@@ -3472,7 +3729,7 @@ export async function syncReportStudentsInSupabase(
       if (updErr) {
         return {
           success: false,
-          warning: formatSupabaseStudentError(updErr, 'memperbarui detail kejadian siswa'),
+          error: formatSupabaseStudentError(updErr, 'memperbarui detail kejadian siswa'),
         };
       }
     }
@@ -3484,17 +3741,23 @@ export async function syncReportStudentsInSupabase(
       if (insErr) {
         return {
           success: false,
-          warning: formatSupabaseStudentError(insErr, 'menyimpan keterkaitan siswa baru'),
+          error: formatSupabaseStudentError(insErr, 'menyimpan keterkaitan siswa baru'),
         };
       }
     }
 
+    if (unmigratedConflictNames.length > 0) {
+      return {
+        success: true,
+        warning: `Sebagian keterlibatan pada pertanyaan berbeda (${unmigratedConflictNames.join(', ')}) belum dapat dipisahkan di tabel report_students karena kolom question_index belum diterapkan di Supabase. Rincian per pertanyaan tetap tersimpan terpisah pada laporan utama; terapkan usulan migrasi SQL agar setiap pertanyaan tersimpan sebagai baris riwayat independen.`,
+      };
+    }
+
     return { success: true };
   } catch (err: any) {
-    if (involved.length === 0) return { success: true };
     return {
       success: false,
-      warning: formatSupabaseStudentError(err, 'menyinkronkan data siswa laporan'),
+      error: formatSupabaseStudentError(err, 'menyinkronkan data siswa laporan'),
     };
   }
 }

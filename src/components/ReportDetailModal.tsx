@@ -807,7 +807,9 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
                 const entryPrio = priorityLabels[entry.priority] || priorityLabels.sedang;
                 const entryYes = entryHasYesFindings(entry);
                 const checklistRows =
-                  entry.mode === 'checklist' ? normalizeChecklistAnswers(entry.checklistAnswers) : [];
+                  entry.mode === 'checklist'
+                    ? normalizeChecklistAnswers(entry.checklistAnswers, entry.jenjang)
+                    : [];
                 const entryDormLabel = formatDormitoryTypesLabel(
                   entry.dormitoryTypes,
                   entry.dormitoryType
@@ -895,6 +897,12 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
                                       const rowPhotos = isYes && Array.isArray(row.attachments)
                                         ? row.attachments.slice(0, MAX_CHECKLIST_EVIDENCE_PHOTOS)
                                         : [];
+                                      const rowStudents =
+                                        isYes && Array.isArray(row.involvedStudents)
+                                          ? row.involvedStudents.filter((st) =>
+                                              Boolean(st?.studentId || st?.studentName)
+                                            )
+                                          : [];
                                       return (
                                         <div
                                           key={row.questionIndex}
@@ -1022,6 +1030,58 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
                                               </div>
                                             </div>
                                           )}
+
+                                          {isYes && rowStudents.length > 0 && (
+                                            <div className="ml-0 sm:ml-5 border border-indigo-200 rounded-lg overflow-hidden bg-white">
+                                              <div className="px-3 py-1.5 bg-indigo-50/70 border-b border-indigo-200 flex items-center justify-between gap-2">
+                                                <p className="text-[11px] font-bold text-indigo-950 flex items-center gap-1.5">
+                                                  <Users className="w-3.5 h-3.5 text-indigo-700" />
+                                                  <span>
+                                                    Data Peserta Didik Terlibat &mdash; Pertanyaan No. {row.questionIndex} ({rowStudents.length} Siswa)
+                                                  </span>
+                                                </p>
+                                              </div>
+                                              <div className="divide-y divide-slate-100">
+                                                {rowStudents.map((st, sIdx) => (
+                                                  <div
+                                                    key={st.id || `${st.studentId}-${row.questionIndex}-${sIdx}`}
+                                                    className="p-2.5 space-y-1"
+                                                  >
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                      <div className="text-xs font-bold text-slate-900">
+                                                        <span className="font-mono text-slate-500 mr-1.5">
+                                                          {sIdx + 1}.
+                                                        </span>
+                                                        {st.studentName}{' '}
+                                                        <span className="font-normal text-slate-600">
+                                                          ({st.gender} · {st.jenjang} · Kelas {st.kelas || '-'})
+                                                        </span>
+                                                      </div>
+                                                      <span
+                                                        className={`inline-block px-2 py-0.5 rounded border text-[10.5px] font-semibold ${
+                                                          st.incidentCategory === 'Pelanggaran'
+                                                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                                            : st.incidentCategory === 'Sakit'
+                                                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                            : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                                        }`}
+                                                      >
+                                                        {getStudentIncidentCategoryDisplay(
+                                                          st.incidentCategory,
+                                                          st.customCategory
+                                                        )}
+                                                      </span>
+                                                    </div>
+                                                    {st.description && (
+                                                      <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap pl-0 sm:pl-4">
+                                                        {st.description}
+                                                      </p>
+                                                    )}
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            </div>
+                                          )}
                                         </div>
                                       );
                                     })}
@@ -1061,7 +1121,8 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
                         </div>
                       )}
 
-                      {Array.isArray(entry.involvedStudents) && entry.involvedStudents.length > 0 && (
+                      {Array.isArray(entry.involvedStudents) &&
+                        entry.involvedStudents.length > 0 && (
                         <div className="border border-indigo-200 rounded-lg overflow-hidden bg-white mt-3">
                           <div className="px-3.5 py-2 bg-indigo-50/70 border-b border-indigo-200 flex items-center justify-between gap-2">
                             <h5 className="text-[11px] font-bold text-indigo-950 uppercase tracking-wider flex items-center gap-1.5">

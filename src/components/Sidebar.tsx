@@ -35,7 +35,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpenMobile,
   onCloseMobile,
   mainLogoUrl = 'https://kitasiar.com/wp-content/uploads/2025/12/Logo-Sekolah-Rakyat.jpeg',
-  helpDeskNumber = '8800 / 8801',
 }) => {
   const effectiveLogoUrl = mainLogoUrl || 'https://kitasiar.com/wp-content/uploads/2025/12/Logo-Sekolah-Rakyat.jpeg';
   const { currentRole, logout } = useAuth();
@@ -185,12 +184,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <p className="font-bold text-emerald-950 text-xs">Pusat Bantuan Cepat</p>
               </div>
               <p className="text-emerald-800/90 text-[11px] leading-relaxed mb-2">
-                Kendala sarpras, keamanan, atau darurat kesehatan? Hubungi meja piket.
+                Kendala akun dan penambahan akun atau kendala lainnya hubungi admin (Igar N/Wali Asrama).
               </p>
-              <div className="text-[11px] font-mono tabular-nums text-slate-700 flex items-center justify-between pt-1.5 border-t border-emerald-200">
+              <div className="text-[11px] font-mono tabular-nums text-slate-700 flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-emerald-200">
                 <span className="text-emerald-800 font-sans text-[10.5px] font-medium">Ext. Help Desk:</span>
                 <span className="font-bold text-emerald-950 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
-                  {helpDeskNumber}
+                  082118333614 (WhatsApp)
                 </span>
               </div>
             </div>

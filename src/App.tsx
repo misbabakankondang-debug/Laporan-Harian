@@ -9,7 +9,7 @@ import { HistoryTrackingView } from './components/HistoryTrackingView';
 import { ReportDetailModal } from './components/ReportDetailModal';
 import { SettingsView } from './components/SettingsView';
 import { AuthView } from './components/AuthView';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider, useAuth, isUuid } from './context/AuthContext';
 import { 
   ReportItem, 
   UserProfile, 
@@ -28,7 +28,6 @@ import { KemensosLogo } from './components/KemensosLogo';
 import { 
   getSupabaseClient, 
   mapDbReportToReportItem, 
-  logAuditEvent,
   generateUniqueReportId,
   mapDbNotificationToNotificationItem,
   isNotificationVisibleToUser,
@@ -351,8 +350,18 @@ function SIBAHARAppContent() {
     const result = await submitReportToSupabase(client, newReportData, currentUser);
 
     if (!result.success || !result.report) {
+      if (result.report) {
+        const partialReport = result.report;
+        setReports((prev) =>
+          prev.some((r) => r.id === partialReport.id)
+            ? prev.map((r) => (r.id === partialReport.id ? partialReport : r))
+            : [partialReport, ...prev]
+        );
+        void refreshReportStudentIncidents();
+      }
       return {
         success: false,
+        ...(result.report ? { report: result.report } : {}),
         error: result.error || 'Gagal menyimpan laporan ke database Supabase.',
       };
     }
@@ -387,21 +396,6 @@ function SIBAHARAppContent() {
         prev.some((n) => n.id === senderNotif.id) ? prev : [senderNotif, ...prev]
       );
     }
-
-    // Record audit event hanya setelah laporan benar-benar tersimpan
-    logAuditEvent({
-      userId: currentUser.id,
-      userEmail: currentUser.email,
-      userRole: normalizedRole,
-      action: 'CREATE_REPORT',
-      resourceType: 'reports',
-      resourceId: savedReport.id,
-      details: {
-        title: savedReport.title,
-        category: savedReport.category,
-        priority: savedReport.priority,
-      },
-    });
 
     return {
       success: true,
@@ -471,8 +465,19 @@ function SIBAHARAppContent() {
     const result = await updateReportInSupabase(client, updatedReport, currentUser);
 
     if (!result.success || !result.report) {
+      if (result.report) {
+        const partialReport = result.report;
+        setReports((prev) =>
+          prev.map((r) => (r.id === partialReport.id ? partialReport : r))
+        );
+        if (selectedReportForDetail?.id === partialReport.id) {
+          setSelectedReportForDetail(partialReport);
+        }
+        void refreshReportStudentIncidents();
+      }
       return {
         success: false,
+        ...(result.report ? { report: result.report } : {}),
         error: result.error || 'Gagal memperbarui laporan ke database Supabase.',
       };
     }
@@ -497,16 +502,6 @@ function SIBAHARAppContent() {
       reportId: confirmedReport.id,
     };
     setNotifications((prev) => [newNotif, ...prev]);
-
-    logAuditEvent({
-      userId: currentUser.id,
-      userEmail: currentUser.email,
-      userRole: currentUser.roleKey,
-      action: 'UPDATE_REPORT',
-      resourceType: 'reports',
-      resourceId: confirmedReport.id,
-      details: { title: confirmedReport.title, status: confirmedReport.status },
-    });
 
     return {
       success: true,
@@ -566,16 +561,6 @@ function SIBAHARAppContent() {
     };
     setNotifications((prev) => [newNotif, ...prev]);
 
-    logAuditEvent({
-      userId: currentUser.id,
-      userEmail: currentUser.email,
-      userRole: currentUser.roleKey,
-      action: 'DELETE_REPORT',
-      resourceType: 'reports',
-      resourceId: reportId,
-      details: { status: targetReport.status, ownerId: targetReport.userId },
-    });
-
     return { success: true, deletedId: reportId };
   };
 
@@ -634,16 +619,6 @@ function SIBAHARAppContent() {
       type: 'system',
     };
     setNotifications((prev) => [newNotif, ...prev]);
-
-    logAuditEvent({
-      userId: currentUser.id,
-      userEmail: currentUser.email,
-      userRole: currentUser.roleKey,
-      action: 'DELETE_REPORTS_RANGE',
-      resourceType: 'reports',
-      resourceId: 'BULK',
-      details: { startDate, endDate, count: result.deletedIds.length },
-    });
 
     return {
       success: true,
@@ -706,16 +681,6 @@ function SIBAHARAppContent() {
     };
     setNotifications((prev) => [newNotif, ...prev]);
 
-    logAuditEvent({
-      userId: currentUser.id,
-      userEmail: currentUser.email,
-      userRole: currentUser.roleKey,
-      action: 'UPDATE_STATUS',
-      resourceType: 'reports',
-      resourceId: confirmedReport.id,
-      details: { newStatus, note },
-    });
-
     return {
       success: true,
       report: confirmedReport,
@@ -758,23 +723,13 @@ function SIBAHARAppContent() {
       setSelectedReportForDetail(confirmedReport);
     }
 
-    logAuditEvent({
-      userId: currentUser.id,
-      userEmail: currentUser.email,
-      userRole: currentUser.roleKey,
-      action: 'ADD_REPORT_NOTE',
-      resourceType: 'reports',
-      resourceId: confirmedReport.id,
-      details: { note },
-    });
-
     return {
       success: true,
       report: confirmedReport,
     };
   };
 
-  // Requirement 7: Sinkronisasi NIP atau data profil pengguna ke seluruh laporan & database Supabase
+  // Requirement 7: Sinkronisasi NIP atau data profil pengguna hanya ke laporan milik pengguna aktif sendiri & database Supabase (sesuai RLS)
   const handleSaveProfileWithReportsSync = (profileUpdates: Partial<UserProfile>) => {
     updateCurrentUserProfile(profileUpdates);
 
@@ -788,24 +743,30 @@ function SIBAHARAppContent() {
       ? profileUpdates.jabatan?.trim() || newRole || USER_ROLES[currentUser.roleKey]?.label || currentUser.role
       : undefined;
 
+    const client = getSupabaseClient();
+    const canSyncRemoteReports = Boolean(client && isUuid(currentUser.id));
+
     setReports((prevReports) => {
       let hasChanges = false;
       const updatedReports = prevReports.map((r) => {
-        const isUserReport = 
-          (r.userId && r.userId === currentUser.id) ||
-          (r.reporterEmail && r.reporterEmail.toLowerCase() === currentUser.email.toLowerCase()) ||
-          (r.reporterName === currentUser.name) ||
-          Boolean(r.reporterNip && currentUser.nip && r.reporterNip === currentUser.nip);
+        const isDirectOwner = Boolean(r.userId && currentUser.id && r.userId === currentUser.id);
+        const isLegacyUnlinkedLocalOwner =
+          !r.userId &&
+          Boolean(
+            r.reporterEmail &&
+              currentUser.email &&
+              r.reporterEmail.toLowerCase() === currentUser.email.toLowerCase()
+          );
 
-        if (isUserReport) {
+        if (isDirectOwner || isLegacyUnlinkedLocalOwner) {
           hasChanges = true;
           const updated: ReportItem = {
             ...r,
             reporterName: newName || r.reporterName,
             reporterNip: newNip !== undefined ? newNip : r.reporterNip,
             reporterDept: newDept || r.reporterDept,
-            picName: (r.picName === currentUser.name && newName) ? newName : r.picName,
-            picNip: (r.picNip === currentUser.nip && newNip !== undefined) ? newNip : r.picNip,
+            picName: r.picName === currentUser.name && newName ? newName : r.picName,
+            picNip: r.picNip === currentUser.nip && newNip !== undefined ? newNip : r.picNip,
             picRole:
               nextJabatanDisplay && r.picRole === oldJabatanDisplay
                 ? nextJabatanDisplay
@@ -814,9 +775,9 @@ function SIBAHARAppContent() {
                 : r.picRole,
           };
 
-          // Simpan perubahan langsung ke database Supabase
-          const client = getSupabaseClient();
-          if (client) {
+          // Simpan perubahan ke database Supabase HANYA untuk laporan remote milik user_id aktif (non-draft lokal)
+          const isLocalOnlyDraft = r.status === 'draft' && r.id.startsWith('draft-');
+          if (canSyncRemoteReports && client && isDirectOwner && !isLocalOnlyDraft) {
             client
               .from('reports')
               .update({
@@ -829,6 +790,7 @@ function SIBAHARAppContent() {
                 updated_at: new Date().toISOString(),
               })
               .eq('id', r.id)
+              .eq('user_id', currentUser.id)
               .then(
                 ({ error }) => {
                   if (error) console.warn('Supabase sync report on profile update warning:', error.message);
@@ -1083,6 +1045,7 @@ function SIBAHARAppContent() {
               students={students}
               userProfile={currentUser}
               onSubmitReport={handleSubmitReport}
+              onUpdatePendingReport={handleEditReport}
               onSaveDraft={handleSaveDraft}
               onNavigateTab={(tab, filter) => {
                 if (tab === 'history') {

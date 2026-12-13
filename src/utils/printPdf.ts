@@ -257,7 +257,9 @@ export function buildPrintReportHtml(
           );
 
           const checklistRows =
-            entry.mode === 'checklist' ? normalizeChecklistAnswers(entry.checklistAnswers) : [];
+            entry.mode === 'checklist'
+              ? normalizeChecklistAnswers(entry.checklistAnswers, entry.jenjang)
+              : [];
           const hasPerQuestionDescriptions = checklistRows.some(
             (r) => r.answer === 'ya' && Boolean(String(r.description || '').trim())
           );
@@ -276,6 +278,12 @@ export function buildPrintReportHtml(
                       const rowPhotos =
                         isYes && Array.isArray(row.attachments)
                           ? row.attachments.slice(0, MAX_CHECKLIST_EVIDENCE_PHOTOS)
+                          : [];
+                      const rowStudents =
+                        isYes && Array.isArray(row.involvedStudents)
+                          ? row.involvedStudents.filter((st) =>
+                              Boolean(st?.studentId || st?.studentName)
+                            )
                           : [];
                       const validRowPhotos = rowPhotos
                         .map((att) => ({
@@ -337,6 +345,50 @@ export function buildPrintReportHtml(
                                   )
                                   .join('')}
                               </div>
+                            </div>
+                          `
+                              : ''
+                          }
+                          ${
+                            isYes && rowStudents.length > 0
+                              ? `
+                            <div class="checklist-item-students">
+                              <div class="checklist-item-students-label">
+                                Data Peserta Didik Terlibat (Pertanyaan No. ${row.questionIndex} &mdash; ${rowStudents.length} Siswa)
+                              </div>
+                              <table class="students-table">
+                                <thead>
+                                  <tr>
+                                    <th style="width: 26px; text-align: center;">No</th>
+                                    <th style="width: 24%;">Nama Siswa</th>
+                                    <th style="width: 12%;">L/P</th>
+                                    <th style="width: 12%;">Kelas</th>
+                                    <th style="width: 18%;">Kategori</th>
+                                    <th>Keterangan Kejadian</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  ${rowStudents
+                                    .map(
+                                      (st, sIdx) => `
+                                    <tr>
+                                      <td style="text-align: center; font-family: monospace;">${sIdx + 1}</td>
+                                      <td><strong>${escapeHtml(st.studentName || '-')}</strong></td>
+                                      <td>${escapeHtml(st.gender || '-')}</td>
+                                      <td>${escapeHtml(st.kelas || '-')}</td>
+                                      <td>${escapeHtml(
+                                        getStudentIncidentCategoryDisplay(
+                                          st.incidentCategory,
+                                          st.customCategory
+                                        )
+                                      )}</td>
+                                      <td class="justify-prose">${escapeHtml(st.description || '-')}</td>
+                                    </tr>
+                                  `
+                                    )
+                                    .join('')}
+                                </tbody>
+                              </table>
                             </div>
                           `
                               : ''
@@ -805,6 +857,24 @@ export function buildPrintReportHtml(
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+    .checklist-item-students {
+      margin-top: 7px;
+      margin-left: 16px;
+      border: 1px solid #c7d2fe;
+      border-radius: 4px;
+      overflow: hidden;
+      background-color: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .checklist-item-students-label {
+      padding: 5px 8px;
+      background-color: #eef2ff;
+      border-bottom: 1px solid #c7d2fe;
+      font-size: 8pt;
+      font-weight: bold;
+      color: #1e1b4b;
     }
     .alert-yes-box {
       margin-top: 8px;
