@@ -410,12 +410,48 @@ export function normalizeChecklistAnswers(
         : [];
       const rawStudents = Array.isArray(item?.involvedStudents)
         ? item.involvedStudents
-            .map((st: any) => normalizeReportStudentIncident(st, fallbackJenjang))
+            .map((st: any) => {
+              const normalized = normalizeReportStudentIncident(st, fallbackJenjang);
+              if (normalized) {
+                return {
+                  ...normalized,
+                  questionIndex: qIndex,
+                };
+              }
+              if (st && typeof st === 'object' && typeof st.id === 'string' && st.id.trim()) {
+                const draftCategory = normalizeStudentIncidentCategory(
+                  st.incidentCategory || st.incident_category
+                );
+                return {
+                  id: st.id.trim(),
+                  studentId: '',
+                  studentName: '',
+                  gender: (normalizeStudentGender(st.gender) || 'Laki-laki') as StudentGender,
+                  jenjang: (normalizeJenjangType(st.jenjang || fallbackJenjang) ||
+                    fallbackJenjang ||
+                    'SRD') as JenjangType,
+                  kelas: normalizeTextWhitespace(st.kelas),
+                  incidentCategory: draftCategory,
+                  ...(draftCategory === 'Lainnya'
+                    ? {
+                        customCategory: normalizeTextWhitespace(
+                          st.customCategory || st.custom_category
+                        ),
+                      }
+                    : {}),
+                  description: typeof st.description === 'string' ? st.description : '',
+                  ...(typeof st.isStudentActiveAtSelection === 'boolean'
+                    ? { isStudentActiveAtSelection: st.isStudentActiveAtSelection }
+                    : {}),
+                  questionIndex: qIndex,
+                  ...(typeof st.questionEntryId === 'string' && st.questionEntryId.trim()
+                    ? { questionEntryId: st.questionEntryId.trim() }
+                    : {}),
+                } as ReportStudentIncident;
+              }
+              return null;
+            })
             .filter((st: ReportStudentIncident | null): st is ReportStudentIncident => Boolean(st))
-            .map((st) => ({
-              ...st,
-              questionIndex: qIndex,
-            }))
         : [];
       byIndex.set(qIndex, {
         questionIndex: qIndex,
