@@ -940,6 +940,19 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
           yesAttachmentErrors[item.questionIndex] =
             `Maksimal ${MAX_CHECKLIST_EVIDENCE_PHOTOS} foto eviden per pertanyaan jawaban Ya.`;
         }
+        if (item.answer === 'ya' && item.questionIndex === 4) {
+          const hasSelectedStudent =
+            Array.isArray(item.involvedStudents) &&
+            item.involvedStudents.some((st) => Boolean(String(st?.studentId || '').trim()));
+          if (!hasSelectedStudent) {
+            const p4RequiredMsg =
+              'Wajib menambahkan siswa yang terlibat pada laporan kondisi kesehatan ini.';
+            yesInvolvedStudentsSummaries[4] = p4RequiredMsg;
+            if (!firstErrorMessage) {
+              firstErrorMessage = `${label} (Pertanyaan No. 4): ${p4RequiredMsg}`;
+            }
+          }
+        }
         if (
           item.answer === 'ya' &&
           Array.isArray(item.involvedStudents) &&
@@ -951,7 +964,7 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
           );
           if (Object.keys(studentCheck.studentErrors).length > 0) {
             yesInvolvedStudentErrors[item.questionIndex] = studentCheck.studentErrors;
-            if (studentCheck.summary) {
+            if (studentCheck.summary && !yesInvolvedStudentsSummaries[item.questionIndex]) {
               yesInvolvedStudentsSummaries[item.questionIndex] = studentCheck.summary;
               if (!firstErrorMessage) {
                 firstErrorMessage = `${label} (Pertanyaan No. ${item.questionIndex}): ${studentCheck.summary}`;
@@ -976,6 +989,9 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
 
       if (Object.keys(yesInvolvedStudentErrors).length > 0) {
         errs.yesInvolvedStudentErrors = yesInvolvedStudentErrors;
+      }
+
+      if (Object.keys(yesInvolvedStudentsSummaries).length > 0) {
         errs.yesInvolvedStudentsSummaries = yesInvolvedStudentsSummaries;
       }
 

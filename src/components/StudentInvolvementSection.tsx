@@ -149,7 +149,9 @@ export const StudentInvolvementSection: React.FC<StudentInvolvementSectionProps>
         <div>
           <h4 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
             <Users className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span>Data Peserta Didik yang Terlibat (Opsional)</span>
+            <span>
+              Data Peserta Didik yang Terlibat {questionIndex === 4 ? '(Wajib)' : '(Opsional)'}
+            </span>
             {questionIndex && (
               <span className="font-mono text-[10.5px] bg-amber-50 text-amber-900 border border-amber-200 px-1.5 py-0.5 rounded">
                 Pertanyaan No. {questionIndex}
@@ -167,7 +169,12 @@ export const StudentInvolvementSection: React.FC<StudentInvolvementSectionProps>
             )}
           </h4>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            {questionIndex ? (
+            {questionIndex === 4 ? (
+              <>
+                Wajib memilih minimal satu siswa aktif jenjang{' '}
+                <strong className="text-slate-700">{entryJenjang || 'terpilih'}</strong> apabila Pertanyaan No. 4 dijawab Ya.
+              </>
+            ) : questionIndex ? (
               <>
                 Tambahkan apabila temuan pada Pertanyaan No. {questionIndex} melibatkan satu atau lebih siswa aktif jenjang{' '}
                 <strong className="text-slate-700">{entryJenjang || 'terpilih'}</strong>. Kosongkan jika berkaitan dengan fasilitas atau kondisi lingkungan.
@@ -207,7 +214,10 @@ export const StudentInvolvementSection: React.FC<StudentInvolvementSectionProps>
 
       {entryJenjang && activeStudentsForJenjang.length === 0 && involvedStudents.length === 0 && (
         <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
-          Belum ada siswa aktif terdaftar pada jenjang <strong>{entryJenjang}</strong>. Anda tetap dapat mengirim laporan tanpa memilih siswa.
+          Belum ada siswa aktif terdaftar pada jenjang <strong>{entryJenjang}</strong>.{' '}
+          {questionIndex === 4
+            ? 'Wajib memilih minimal satu siswa untuk mengirim laporan saat Pertanyaan No. 4 dijawab Ya.'
+            : 'Anda tetap dapat mengirim laporan tanpa memilih siswa.'}
         </div>
       )}
 
