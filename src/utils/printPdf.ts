@@ -1,4 +1,12 @@
-import { AttachmentFile, ReportItem, AppSettings, UserProfile } from '../types/report';
+import {
+  AttachmentFile,
+  ReportItem,
+  AppSettings,
+  UserProfile,
+  JenjangType,
+  StudentIncidentCategory,
+  StudentIncidentHistoryRecord,
+} from '../types/report';
 import {
   priorityLabels,
   formatDateOnly,
@@ -1678,6 +1686,473 @@ export function openPrintPdfTab(
   resolvedStorageUrls?: Record<string, string>
 ): OpenPrintPdfResult {
   const html = buildPrintReportHtml(report, appSettings, userProfile, resolvedStorageUrls);
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const printWindow = window.open(blobUrl, '_blank');
+  if (!printWindow) {
+    try {
+      URL.revokeObjectURL(blobUrl);
+    } catch {}
+    return { opened: false, blocked: true };
+  }
+  setTimeout(() => {
+    try {
+      URL.revokeObjectURL(blobUrl);
+    } catch {}
+  }, 60_000);
+  return { opened: true, blocked: false };
+}
+
+export interface StudentIncidentRecapPrintOptions {
+  startDate?: string;
+  endDate?: string;
+  jenjangFilter?: 'ALL' | JenjangType;
+  kelasFilter?: string;
+  categoryFilter?: 'ALL' | StudentIncidentCategory;
+  shiftFilter?: string;
+  studentQuery?: string;
+}
+
+function formatRecapPrintDate(
+  dateStr: string,
+  monthStyle: 'long' | 'short' = 'short'
+): string {
+  const trimmed = String(dateStr || '').trim();
+  if (!trimmed) return '-';
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    const month = Number(ymdMatch[2]);
+    const day = Number(ymdMatch[3]);
+    const utcDate = new Date(Date.UTC(year, month - 1, day));
+    if (!Number.isNaN(utcDate.getTime())) {
+      return new Intl.DateTimeFormat('id-ID', {
+        day: monthStyle === 'long' ? 'numeric' : '2-digit',
+        month: monthStyle,
+        year: 'numeric',
+        timeZone: 'UTC',
+      }).format(utcDate);
+    }
+  }
+  return formatDateOnly(trimmed);
+}
+
+function formatRecapPeriodLabel(startDate?: string, endDate?: string): string {
+  const start = String(startDate || '').trim();
+  const end = String(endDate || '').trim();
+  if (start && end) {
+    return `${formatRecapPrintDate(start, 'long')} s.d. ${formatRecapPrintDate(end, 'long')}`;
+  }
+  if (start) {
+    return `Mulai ${formatRecapPrintDate(start, 'long')}`;
+  }
+  if (end) {
+    return `Sampai dengan ${formatRecapPrintDate(end, 'long')}`;
+  }
+  return 'Semua Periode Tanggal';
+}
+
+export function buildStudentIncidentRecapPrintHtml(
+  records: StudentIncidentHistoryRecord[],
+  options: StudentIncidentRecapPrintOptions = {}
+): string {
+  const safeRecords = Array.isArray(records) ? records : [];
+  const periodLabel = formatRecapPeriodLabel(options.startDate, options.endDate);
+  const printDate = new Intl.DateTimeFormat('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date());
+
+  const activeSubFilters: string[] = [];
+  if (options.jenjangFilter && options.jenjangFilter !== 'ALL') {
+    activeSubFilters.push(`Jenjang: ${options.jenjangFilter}`);
+  }
+  if (options.kelasFilter && options.kelasFilter !== 'ALL') {
+    activeSubFilters.push(`Kelas: ${options.kelasFilter}`);
+  }
+  if (options.categoryFilter && options.categoryFilter !== 'ALL') {
+    activeSubFilters.push(`Kategori: ${options.categoryFilter}`);
+  }
+  if (options.shiftFilter && options.shiftFilter !== 'ALL') {
+    activeSubFilters.push(`Shift: ${options.shiftFilter}`);
+  }
+  if (options.studentQuery && options.studentQuery.trim()) {
+    activeSubFilters.push(`Pencarian: "${options.studentQuery.trim()}"`);
+  }
+
+  let pelanggaranCount = 0;
+  let sakitCount = 0;
+  let lainnyaCount = 0;
+  safeRecords.forEach((rec) => {
+    if (rec.incidentCategory === 'Pelanggaran') pelanggaranCount += 1;
+    else if (rec.incidentCategory === 'Sakit') sakitCount += 1;
+    else lainnyaCount += 1;
+  });
+
+  const rowsHtml = safeRecords
+    .map((rec) => {
+      const dateText = formatRecapPrintDate(rec.incidentDate, 'short');
+      const shiftText = rec.shift ? rec.shift.trim() : '-';
+      const catDisplay = getStudentIncidentCategoryDisplay(
+        rec.incidentCategory,
+        rec.customCategory
+      );
+      const badgeClass =
+        rec.incidentCategory === 'Pelanggaran'
+          ? 'cat-pelanggaran'
+          : rec.incidentCategory === 'Sakit'
+          ? 'cat-sakit'
+          : 'cat-lainnya';
+      const questionNote = rec.questionIndex
+        ? `<div class="q-badge">Pertanyaan No. ${escapeHtml(rec.questionIndex)}</div>`
+        : '';
+
+      return `
+        <tr>
+          <td class="col-date">
+            <div class="date-main">${escapeHtml(dateText)}</div>
+            <div class="shift-sub">${escapeHtml(shiftText)}</div>
+          </td>
+          <td class="col-student">
+            <div class="student-name">${escapeHtml(rec.studentName || '-')}</div>
+            <div class="student-meta">${escapeHtml(rec.jenjang || '-')} &middot; Kelas ${escapeHtml(rec.kelas || '-')}</div>
+          </td>
+          <td class="col-category">
+            <span class="cat-badge ${badgeClass}">${escapeHtml(catDisplay)}</span>
+          </td>
+          <td class="col-desc">
+            ${questionNote}
+            <div class="desc-text">${escapeHtml(rec.description || '-')}</div>
+          </td>
+          <td class="col-reporter">
+            ${escapeHtml(rec.reporterName || '-')}
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rekapitulasi_Kejadian_Siswa_SIBAHAR</title>
+  <style>
+    @page {
+      size: A4 landscape;
+      margin: 1.2cm 1.3cm 1.6cm 1.3cm;
+      @bottom-left {
+        content: "SIBAHAR · Sekolah Rakyat Terintegrasi 1 Sumedang";
+        font-family: Arial, "Helvetica Neue", Helvetica, sans-serif;
+        font-size: 7.5pt;
+        color: #64748b;
+      }
+      @bottom-right {
+        content: "Halaman " counter(page) " dari " counter(pages);
+        font-family: Arial, "Helvetica Neue", Helvetica, sans-serif;
+        font-size: 8pt;
+        font-weight: 600;
+        color: #334155;
+      }
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body {
+      font-family: Arial, "Helvetica Neue", Helvetica, sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+      margin: 0;
+      padding: 18px;
+      font-size: 9pt;
+      line-height: 1.4;
+    }
+    .page-shell {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+    .print-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+    }
+    .btn-print {
+      background-color: #4f46e5;
+      color: #ffffff;
+      padding: 8px 18px;
+      font-size: 9.5pt;
+      font-weight: bold;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .btn-print:hover {
+      background-color: #4338ca;
+    }
+    .print-hint {
+      font-size: 8.5pt;
+      color: #475569;
+    }
+    .doc-header {
+      border-bottom: 2.5px solid #0f172a;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      text-align: center;
+    }
+    .doc-header .instansi {
+      font-size: 9.5pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #334155;
+    }
+    .doc-header .school-name {
+      font-size: 12pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      color: #000000;
+      margin-top: 2px;
+    }
+    .doc-header h1 {
+      font-size: 13.5pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: #000000;
+      margin: 8px 0 4px;
+    }
+    .doc-header .period-line {
+      font-size: 9.5pt;
+      color: #1e293b;
+      font-weight: 600;
+    }
+    .meta-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding: 7px 10px;
+      background-color: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      font-size: 8.2pt;
+      color: #334155;
+    }
+    .recap-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 8.4pt;
+      line-height: 1.4;
+    }
+    .recap-table thead {
+      display: table-header-group;
+    }
+    .recap-table th {
+      background-color: #e2e8f0;
+      color: #0f172a;
+      font-weight: bold;
+      text-transform: uppercase;
+      font-size: 7.8pt;
+      letter-spacing: 0.3px;
+      border: 1px solid #94a3b8;
+      padding: 7px 8px;
+      text-align: left;
+      vertical-align: middle;
+    }
+    .recap-table td {
+      border: 1px solid #cbd5e1;
+      padding: 6px 8px;
+      vertical-align: top;
+      text-align: left;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+    }
+    .recap-table tbody tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .recap-table tbody tr:nth-child(even) {
+      background-color: #f8fafc;
+    }
+    .col-date { width: 14%; }
+    .col-student { width: 21%; }
+    .col-category { width: 13%; }
+    .col-desc { width: 37%; }
+    .col-reporter { width: 15%; }
+    .date-main {
+      font-family: monospace;
+      font-weight: bold;
+      color: #0f172a;
+    }
+    .shift-sub {
+      font-size: 7.8pt;
+      color: #475569;
+      margin-top: 2px;
+    }
+    .student-name {
+      font-weight: bold;
+      color: #0f172a;
+    }
+    .student-meta {
+      font-size: 7.8pt;
+      color: #475569;
+      margin-top: 2px;
+    }
+    .cat-badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 7.6pt;
+      font-weight: bold;
+      border: 1px solid transparent;
+    }
+    .cat-pelanggaran {
+      background-color: #ffe4e6;
+      color: #9f1239;
+      border-color: #fecdd3;
+    }
+    .cat-sakit {
+      background-color: #fef3c7;
+      color: #92400e;
+      border-color: #fde68a;
+    }
+    .cat-lainnya {
+      background-color: #e0e7ff;
+      color: #3730a3;
+      border-color: #c7d2fe;
+    }
+    .q-badge {
+      display: inline-block;
+      margin-bottom: 3px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background-color: #fef3c7;
+      color: #78350f;
+      border: 1px solid #fcd34d;
+      font-family: monospace;
+      font-size: 7.2pt;
+      font-weight: bold;
+    }
+    .desc-text {
+      white-space: pre-wrap;
+      color: #1e293b;
+    }
+    .doc-footer {
+      margin-top: 12px;
+      font-size: 7.8pt;
+      color: #475569;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    @media print {
+      body {
+        padding: 0;
+      }
+      .page-shell {
+        max-width: none;
+      }
+      .print-actions {
+        display: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <div class="print-actions">
+      <button type="button" class="btn-print" onclick="window.print()">
+        Cetak / Simpan PDF (A4 Landscape)
+      </button>
+      <span class="print-hint">
+        Sistem Informasi Berita Aktual Harian (SIBAHAR) &middot; Sekolah Rakyat Terintegrasi 1 Sumedang
+      </span>
+    </div>
+
+    <div class="doc-header">
+      <div class="instansi">Kementerian Sosial Republik Indonesia &middot; SIBAHAR</div>
+      <div class="school-name">Sekolah Rakyat Terintegrasi 1 Sumedang</div>
+      <h1>REKAPITULASI KEJADIAN SISWA</h1>
+      <div class="period-line">Periode: ${escapeHtml(periodLabel)}</div>
+    </div>
+
+    <div class="meta-strip">
+      <div>
+        <strong>Ringkasan:</strong> ${safeRecords.length} kejadian
+        (Pelanggaran: ${pelanggaranCount} &middot; Sakit: ${sakitCount} &middot; Lainnya: ${lainnyaCount})
+        ${
+          activeSubFilters.length > 0
+            ? `<span style="margin-left: 8px;">| <strong>Filter:</strong> ${escapeHtml(activeSubFilters.join(' · '))}</span>`
+            : ''
+        }
+      </div>
+      <div>
+        <strong>Dicetak:</strong> ${escapeHtml(printDate)}
+      </div>
+    </div>
+
+    <table class="recap-table">
+      <thead>
+        <tr>
+          <th class="col-date">Tanggal &amp; Shift</th>
+          <th class="col-student">Siswa &amp; Kelas</th>
+          <th class="col-category">Kategori</th>
+          <th class="col-desc">Keterangan</th>
+          <th class="col-reporter">Pelapor</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="doc-footer">
+      <span>Sumber data: Rekapitulasi Kejadian Siswa SIBAHAR (Kepala Sekolah)</span>
+      <span>Sekolah Rakyat Terintegrasi 1 Sumedang</span>
+    </div>
+  </div>
+
+  <script>
+    (function() {
+      function triggerPrint() {
+        setTimeout(function() {
+          window.print();
+        }, 120);
+      }
+      if (document.readyState === 'complete') {
+        triggerPrint();
+      } else {
+        window.addEventListener('load', triggerPrint, { once: true });
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+export function openStudentIncidentRecapPdfTab(
+  records: StudentIncidentHistoryRecord[],
+  options: StudentIncidentRecapPrintOptions = {}
+): OpenPrintPdfResult {
+  const html = buildStudentIncidentRecapPrintHtml(records, options);
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const blobUrl = URL.createObjectURL(blob);
   const printWindow = window.open(blobUrl, '_blank');

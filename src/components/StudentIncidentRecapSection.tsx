@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   FileText,
   Filter,
   HeartPulse,
+  Printer,
   RotateCcw,
   Search,
   Tag,
@@ -29,6 +30,7 @@ import {
   computeStudentIncidentStats,
   filterStudentIncidentHistory,
 } from '../utils/studentIncidents';
+import { openStudentIncidentRecapPdfTab } from '../utils/printPdf';
 
 interface StudentIncidentRecapSectionProps {
   accessibleReports: ReportItem[];
@@ -60,6 +62,11 @@ export const StudentIncidentRecapSection: React.FC<StudentIncidentRecapSectionPr
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [selectedDetachedIncident, setSelectedDetachedIncident] =
     useState<StudentIncidentHistoryRecord | null>(null);
+  const [printNotice, setPrintNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPrintNotice(null);
+  }, [startDate, endDate, jenjangFilter, kelasFilter, studentQuery, categoryFilter, shiftFilter]);
 
   const reportById = useMemo(() => {
     const map = new Map<string, ReportItem>();
@@ -134,6 +141,43 @@ export const StudentIncidentRecapSection: React.FC<StudentIncidentRecapSectionPr
     setShiftFilter('ALL');
   };
 
+  const handlePrintPdf = () => {
+    if (!isKepalaSekolah) return;
+
+    if (startDate && endDate && startDate > endDate) {
+      setPrintNotice(
+        'Rentang tanggal tidak valid. Tanggal mulai tidak boleh lebih besar dari tanggal akhir.'
+      );
+      return;
+    }
+
+    if (filteredIncidents.length === 0) {
+      setPrintNotice(
+        startDate || endDate
+          ? 'Tidak ada data kejadian siswa untuk dicetak pada rentang tanggal yang dipilih.'
+          : 'Tidak ada data kejadian siswa untuk dicetak.'
+      );
+      return;
+    }
+
+    setPrintNotice(null);
+    const result = openStudentIncidentRecapPdfTab(filteredIncidents, {
+      startDate,
+      endDate,
+      jenjangFilter,
+      kelasFilter,
+      categoryFilter,
+      shiftFilter,
+      studentQuery,
+    });
+
+    if (result.blocked) {
+      setPrintNotice(
+        'Browser memblokir pembukaan tab PDF baru. Izinkan pop-up untuk situs SIBAHAR lalu klik Cetak PDF kembali.'
+      );
+    }
+  };
+
   const displayedHistory = showAllHistory
     ? filteredIncidents
     : filteredIncidents.slice(0, 12);
@@ -154,19 +198,55 @@ export const StudentIncidentRecapSection: React.FC<StudentIncidentRecapSectionPr
           </p>
         </div>
 
-        {hasActiveFilter && (
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer self-start sm:self-center"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Filter</span>
-          </button>
+        {(isKepalaSekolah || hasActiveFilter) && (
+          <div className="flex items-center gap-2 flex-wrap self-start sm:self-center">
+            {isKepalaSekolah && (
+              <button
+                type="button"
+                onClick={handlePrintPdf}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-600 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition shadow-2xs cursor-pointer"
+                title="Cetak Rekapitulasi Kejadian Siswa (PDF A4 Landscape)"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak PDF</span>
+              </button>
+            )}
+
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Filter</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
       <div className="p-5 space-y-5">
+        {isKepalaSekolah && printNotice && (
+          <div
+            role="alert"
+            className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-xs text-amber-900 flex items-start justify-between gap-2"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{printNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPrintNotice(null)}
+              className="text-amber-700 hover:text-amber-950 p-0.5 rounded cursor-pointer"
+              aria-label="Tutup pemberitahuan"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Metrics Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50">
