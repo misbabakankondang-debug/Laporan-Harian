@@ -8,13 +8,21 @@ import {
   X,
   PhoneCall,
   LogOut,
-  GraduationCap
+  GraduationCap,
+  Users
 } from 'lucide-react';
 import { UserProfile, USER_ROLES } from '../types/report';
 import { useAuth } from '../context/AuthContext';
 import { getUserJabatanDisplay } from '../utils/formatters';
 
-export type TabType = 'dashboard' | 'create' | 'students' | 'stats' | 'history' | 'settings';
+export type TabType =
+  | 'dashboard'
+  | 'create'
+  | 'students'
+  | 'stats'
+  | 'history'
+  | 'student-recap'
+  | 'settings';
 
 interface SidebarProps {
   currentTab: TabType;
@@ -39,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const effectiveLogoUrl = mainLogoUrl || 'https://kitasiar.com/wp-content/uploads/2025/12/Logo-Sekolah-Rakyat.jpeg';
   const { currentRole, logout } = useAuth();
   const isAdmin = currentRole === 'admin';
+  const isKepalaSekolah = currentRole === 'kepala_sekolah';
 
   const navItems = [
     {
@@ -71,16 +80,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'history' as TabType,
-      label: 'Riwayat & Status',
+      label: 'Riwayat & Status Laporan',
       icon: ListFilter,
       numberPrefix: isAdmin ? '4.' : '3.',
       badgeCount: activeTicketsCount,
     },
+    ...(isKepalaSekolah
+      ? [
+          {
+            id: 'student-recap' as TabType,
+            label: 'Rekapitulasi Kejadian Siswa',
+            icon: Users,
+            numberPrefix: '4.',
+          },
+        ]
+      : []),
     {
       id: 'settings' as TabType,
       label: 'Pengaturan',
       icon: Settings,
-      numberPrefix: isAdmin ? '5.' : '4.',
+      numberPrefix: isAdmin || isKepalaSekolah ? '5.' : '4.',
     },
   ];
 

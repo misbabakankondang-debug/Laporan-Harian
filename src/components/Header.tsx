@@ -52,6 +52,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Ringkasan & Statistik Pelaporan';
       case 'history':
         return 'Riwayat & Pelacakan Status Laporan';
+      case 'student-recap':
+        return 'Rekapitulasi Kejadian Siswa';
       case 'settings':
         return 'Pengaturan Akun & Preferensi Sistem';
       default:
@@ -71,6 +73,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Pemantauan tren, waktu tanggap, dan metrik penyelesaian';
       case 'history':
         return 'Pantau proses penanganan dan audit tindak lanjut tiket';
+      case 'student-recap':
+        return 'Pemantauan riwayat kejadian siswa, statistik ringkas, dan cetak PDF rekapitulasi';
       case 'settings':
         return 'Kelola data kontak pelapor, Help Desk, dan pembersihan riwayat';
       default:

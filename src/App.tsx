@@ -6,6 +6,7 @@ import { CreateReportView } from './components/CreateReportView';
 import { StudentManagementView } from './components/StudentManagementView';
 import { SummaryStatsView } from './components/SummaryStatsView';
 import { HistoryTrackingView } from './components/HistoryTrackingView';
+import { StudentIncidentRecapSection } from './components/StudentIncidentRecapSection';
 import { ReportDetailModal } from './components/ReportDetailModal';
 import { SettingsView } from './components/SettingsView';
 import { AuthView } from './components/AuthView';
@@ -901,6 +902,12 @@ function SIBAHARAppContent() {
   // - 5 peran lainnya (Admin, Wali Asrama, Wali Asuh, Guru, Tenaga Keamanan) HANYA melihat laporan miliknya sendiri
   const isKepalaSekolah = currentRole === 'kepala_sekolah';
 
+  useEffect(() => {
+    if (currentTab === 'student-recap' && !isKepalaSekolah) {
+      setCurrentTab('dashboard');
+    }
+  }, [currentTab, isKepalaSekolah]);
+
   const roleFilteredReports = useMemo(() => {
     if (isKepalaSekolah) {
       return reports.filter((r) => r.status !== 'draft' || r.userId === currentUser.id);
@@ -949,6 +956,10 @@ function SIBAHARAppContent() {
       <Sidebar
         currentTab={currentTab}
         onSelectTab={(tab) => {
+          if (tab === 'student-recap' && !isKepalaSekolah) {
+            setCurrentTab('dashboard');
+            return;
+          }
           setCurrentTab(tab);
           if (tab === 'history') {
             setHistoryStatusFilter('all');
@@ -968,7 +979,13 @@ function SIBAHARAppContent() {
         <Header
           currentTab={currentTab}
           onOpenMobileSidebar={() => setIsOpenMobileSidebar(true)}
-          onSwitchTab={setCurrentTab}
+          onSwitchTab={(tab) => {
+            if (tab === 'student-recap' && !isKepalaSekolah) {
+              setCurrentTab('dashboard');
+              return;
+            }
+            setCurrentTab(tab);
+          }}
           notifications={notifications}
           mainLogoUrl={appSettings.mainLogoUrl}
           onMarkNotificationRead={handleMarkNotificationRead}
@@ -1096,6 +1113,18 @@ function SIBAHARAppContent() {
               currentUserEmail={currentUser.email}
               currentUserRole={currentRole}
               currentUserIsActive={currentUser.isActive}
+            />
+          )}
+
+          {currentTab === 'student-recap' && isKepalaSekolah && (
+            <StudentIncidentRecapSection
+              accessibleReports={reports.filter((r) => r.status !== 'draft')}
+              reportStudentIncidents={reportStudentIncidents}
+              isKepalaSekolah={isKepalaSekolah}
+              currentUser={{ id: currentUser.id, roleKey: currentRole }}
+              useRelationalSource={!reportStudentsTableMissing}
+              appSettings={appSettings}
+              onViewReport={(report) => setSelectedReportForDetail(report)}
             />
           )}
 

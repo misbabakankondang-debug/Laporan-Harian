@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AppSettings,
   JENJANG_OPTIONS,
   JenjangType,
   ReportItem,
@@ -41,6 +42,7 @@ interface StudentIncidentRecapSectionProps {
     roleKey?: string;
   } | null;
   useRelationalSource?: boolean;
+  appSettings?: AppSettings;
   onViewReport: (report: ReportItem) => void;
 }
 
@@ -50,6 +52,7 @@ export const StudentIncidentRecapSection: React.FC<StudentIncidentRecapSectionPr
   isKepalaSekolah,
   currentUser = null,
   useRelationalSource = false,
+  appSettings,
   onViewReport,
 }) => {
   const [startDate, setStartDate] = useState('');
@@ -169,6 +172,7 @@ export const StudentIncidentRecapSection: React.FC<StudentIncidentRecapSectionPr
       categoryFilter,
       shiftFilter,
       studentQuery,
+      appSettings,
     });
 
     if (result.blocked) {

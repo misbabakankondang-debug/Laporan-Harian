@@ -63,6 +63,40 @@ export function sanitizeImageUrl(rawUrl: unknown): string | null {
   }
 }
 
+const DEFAULT_KOP_LOGO_URL =
+  'https://vectorez.biz.id/wp-content/uploads/2024/05/Logo-Kementerian-Sosial-Kemensos-Republik-Indonesia@0.5x.png';
+const DEFAULT_KOP_ADDRESS =
+  'Desa Kebon Cau, Kecamatan Ujung Jaya Kabupaten Sumedang Kode Pos 45383';
+
+const KEMENSOS_LOGO_SVG = `
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="76" height="76" style="display:block;">
+    <defs>
+      <radialGradient id="sunGrad" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#FCD34D"/>
+        <stop offset="80%" stop-color="#F59E0B"/>
+        <stop offset="100%" stop-color="#D97706"/>
+      </radialGradient>
+    </defs>
+    <circle cx="50" cy="50" r="48" fill="#FFFFFF" stroke="#0D9488" stroke-width="2.5"/>
+    <circle cx="50" cy="50" r="44" fill="#F0FDF4" stroke="#D97706" stroke-width="1.2" stroke-dasharray="2,2"/>
+    <path d="M50 14 C42 28, 26 34, 22 52 C26 50, 32 50, 36 53 C30 58, 25 66, 27 76 C33 72, 40 71, 46 74 C47 67, 49 59, 50 50 C51 59, 53 67, 54 74 C60 71, 67 72, 73 76 C75 66, 70 58, 64 53 C68 50, 74 50, 78 52 C74 34, 58 28, 50 14 Z" fill="url(#sunGrad)" stroke="#B45309" stroke-width="1"/>
+    <circle cx="50" cy="46" r="10" fill="#DC2626" stroke="#991B1B" stroke-width="1.2"/>
+    <circle cx="50" cy="46" r="5" fill="#FFFFFF"/>
+    <path d="M30 68 C38 62, 62 62, 70 68 C64 64, 36 64, 30 68 Z" fill="#0D9488"/>
+    <path d="M26 80 C38 75, 62 75, 74 80 C65 77, 35 77, 26 80 Z" fill="#0D9488"/>
+  </svg>
+`;
+
+function buildKopLogoHtml(appSettings?: AppSettings): string {
+  const customKopLogo = appSettings?.kopLogoUrl?.trim();
+  const safeKopLogoSrc = customKopLogo
+    ? sanitizeImageUrl(customKopLogo)
+    : sanitizeImageUrl(DEFAULT_KOP_LOGO_URL);
+  return safeKopLogoSrc
+    ? `<img data-has-svg-fallback="true" src="${escapeHtml(safeKopLogoSrc)}" alt="Logo Kementerian Sosial RI" style="max-height: 78px; max-width: 85px; object-fit: contain; display: block;" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';" /><div style="display:none;">${KEMENSOS_LOGO_SVG}</div>`
+    : `<div>${KEMENSOS_LOGO_SVG}</div>`;
+}
+
 export function buildPrintReportHtml(
   report: ReportItem,
   appSettings?: AppSettings,
@@ -1711,6 +1745,7 @@ export interface StudentIncidentRecapPrintOptions {
   categoryFilter?: 'ALL' | StudentIncidentCategory;
   shiftFilter?: string;
   studentQuery?: string;
+  appSettings?: AppSettings;
 }
 
 function formatRecapPrintDate(
@@ -1758,6 +1793,8 @@ export function buildStudentIncidentRecapPrintHtml(
 ): string {
   const safeRecords = Array.isArray(records) ? records : [];
   const periodLabel = formatRecapPeriodLabel(options.startDate, options.endDate);
+  const logoHtml = buildKopLogoHtml(options.appSettings);
+  const kopAddress = options.appSettings?.kopAddress || DEFAULT_KOP_ADDRESS;
   const printDate = new Intl.DateTimeFormat('id-ID', {
     day: 'numeric',
     month: 'long',
@@ -1907,35 +1944,76 @@ export function buildStudentIncidentRecapPrintHtml(
       font-size: 8.5pt;
       color: #475569;
     }
-    .doc-header {
-      border-bottom: 2.5px solid #0f172a;
-      padding-bottom: 10px;
-      margin-bottom: 12px;
+    .kop-wrapper {
+      margin-bottom: 10px;
+    }
+    .kop-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .kop-logo {
+      width: 85px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .kop-spacer {
+      width: 85px;
+      flex-shrink: 0;
+    }
+    .kop-text {
+      flex: 1;
       text-align: center;
     }
-    .doc-header .instansi {
-      font-size: 9.5pt;
-      font-weight: bold;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      color: #334155;
-    }
-    .doc-header .school-name {
+    .kop-text h2 {
       font-size: 12pt;
       font-weight: bold;
       text-transform: uppercase;
+      margin: 0;
+      letter-spacing: 0.5px;
       color: #000000;
-      margin-top: 2px;
     }
-    .doc-header h1 {
-      font-size: 13.5pt;
+    .kop-text h3 {
+      font-size: 11pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      margin: 2px 0 0 0;
+      color: #000000;
+    }
+    .kop-text .app-sub {
+      font-size: 8.8pt;
+      font-weight: 600;
+      color: #047857;
+      margin-top: 3px;
+    }
+    .kop-text .address {
+      font-size: 7.8pt;
+      color: #475569;
+      margin-top: 2px;
+      line-height: 1.3;
+    }
+    .kop-divider-double {
+      margin-top: 8px;
+      border-top: 2.5px solid #000000;
+      border-bottom: 1px solid #000000;
+      height: 4px;
+    }
+    .doc-title {
+      text-align: center;
+      margin: 10px 0 10px;
+    }
+    .doc-title h1 {
+      font-size: 13pt;
       font-weight: bold;
       text-transform: uppercase;
       letter-spacing: 0.6px;
       color: #000000;
-      margin: 8px 0 4px;
+      margin: 0 0 4px;
     }
-    .doc-header .period-line {
+    .doc-title .period-line {
       font-size: 9.5pt;
       color: #1e293b;
       font-weight: 600;
@@ -2087,9 +2165,23 @@ export function buildStudentIncidentRecapPrintHtml(
       </span>
     </div>
 
-    <div class="doc-header">
-      <div class="instansi">Kementerian Sosial Republik Indonesia &middot; SIBAHAR</div>
-      <div class="school-name">Sekolah Rakyat Terintegrasi 1 Sumedang</div>
+    <div class="kop-wrapper">
+      <div class="kop-inner">
+        <div class="kop-logo">
+          ${logoHtml}
+        </div>
+        <div class="kop-text">
+          <h2>Kementerian Sosial Republik Indonesia</h2>
+          <h3>Sekolah Rakyat Terintegrasi 1 Sumedang</h3>
+          <div class="app-sub">Sistem Informasi Berita Aktual Harian (SIBAHAR)</div>
+          <div class="address">${escapeHtml(kopAddress)}</div>
+        </div>
+        <div class="kop-spacer" aria-hidden="true"></div>
+      </div>
+      <div class="kop-divider-double"></div>
+    </div>
+
+    <div class="doc-title">
       <h1>REKAPITULASI KEJADIAN SISWA</h1>
       <div class="period-line">Periode: ${escapeHtml(periodLabel)}</div>
     </div>
@@ -2132,15 +2224,38 @@ export function buildStudentIncidentRecapPrintHtml(
 
   <script>
     (function() {
+      var printed = false;
       function triggerPrint() {
+        if (printed) return;
+        printed = true;
         setTimeout(function() {
           window.print();
         }, 120);
       }
+      function waitAndPrint() {
+        var imgs = Array.prototype.slice.call(document.images || []);
+        if (imgs.length === 0) {
+          triggerPrint();
+          return;
+        }
+        var fallbackTimer = setTimeout(triggerPrint, 2500);
+        Promise.all(
+          imgs.map(function(img) {
+            if (img.complete) return Promise.resolve();
+            return new Promise(function(resolve) {
+              img.addEventListener('load', resolve, { once: true });
+              img.addEventListener('error', resolve, { once: true });
+            });
+          })
+        ).then(function() {
+          clearTimeout(fallbackTimer);
+          triggerPrint();
+        });
+      }
       if (document.readyState === 'complete') {
-        triggerPrint();
+        waitAndPrint();
       } else {
-        window.addEventListener('load', triggerPrint, { once: true });
+        window.addEventListener('load', waitAndPrint, { once: true });
       }
     })();
   </script>

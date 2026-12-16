@@ -771,6 +771,7 @@ export const MainDashboardView: React.FC<MainDashboardViewProps> = ({
         isKepalaSekolah={isKepalaSekolah}
         currentUser={{ id: userProfile.id, roleKey: currentRole }}
         useRelationalSource={!reportStudentsTableMissing}
+        appSettings={appSettings}
         onViewReport={onViewReport}
       />
 
