@@ -1516,6 +1516,7 @@ CREATE TABLE IF NOT EXISTS public.report_students (
     incident_category TEXT NOT NULL CHECK (incident_category IN ('Pelanggaran', 'Sakit', 'Lainnya')),
     custom_category TEXT,
     incident_description TEXT NOT NULL CHECK (NULLIF(TRIM(incident_description), '') IS NOT NULL),
+    follow_up TEXT,
     incident_date DATE NOT NULL,
     shift TEXT,
     reporter_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
@@ -1543,6 +1544,7 @@ ALTER TABLE public.report_students
     ADD COLUMN IF NOT EXISTS report_title_snapshot TEXT,
     ADD COLUMN IF NOT EXISTS report_status_snapshot TEXT NOT NULL DEFAULT 'menunggu',
     ADD COLUMN IF NOT EXISTS custom_category TEXT,
+    ADD COLUMN IF NOT EXISTS follow_up TEXT,
     ADD COLUMN IF NOT EXISTS shift TEXT,
     ADD COLUMN IF NOT EXISTS question_index INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS question_entry_id TEXT;
@@ -1867,6 +1869,7 @@ BEGIN
         AND NEW.incident_category IS NOT DISTINCT FROM OLD.incident_category
         AND NEW.custom_category IS NOT DISTINCT FROM OLD.custom_category
         AND NEW.incident_description IS NOT DISTINCT FROM OLD.incident_description
+        AND NEW.follow_up IS NOT DISTINCT FROM OLD.follow_up
         AND NEW.incident_date IS NOT DISTINCT FROM OLD.incident_date
         AND NEW.shift IS NOT DISTINCT FROM OLD.shift
         AND NEW.reporter_name IS NOT DISTINCT FROM OLD.reporter_name
@@ -1901,6 +1904,7 @@ BEGIN
         AND NEW.incident_category = OLD.incident_category
         AND NEW.custom_category IS NOT DISTINCT FROM OLD.custom_category
         AND NEW.incident_description = OLD.incident_description
+        AND NEW.follow_up IS NOT DISTINCT FROM OLD.follow_up
         AND NEW.reporter_id IS NOT DISTINCT FROM OLD.reporter_id
         AND NEW.created_at = OLD.created_at
     );
@@ -2162,6 +2166,8 @@ BEGIN
     IF NEW.incident_description = '' THEN
         RAISE EXCEPTION 'Keterangan kejadian siswa wajib diisi.';
     END IF;
+
+    NEW.follow_up := NULLIF(pg_catalog.btrim(COALESCE(NEW.follow_up, '')), '');
 
     IF NEW.incident_category = 'Lainnya' THEN
         NEW.custom_category := pg_catalog.regexp_replace(pg_catalog.btrim(COALESCE(NEW.custom_category, '')), '\s+', ' ', 'g');
@@ -2581,7 +2587,8 @@ BEGIN
                     )
                     ELSE NULL
                 END AS custom_category,
-                pg_catalog.btrim(COALESCE(el->>'incident_description', el->>'description', '')) AS incident_description
+                pg_catalog.btrim(COALESCE(el->>'incident_description', el->>'description', '')) AS incident_description,
+                NULLIF(pg_catalog.btrim(COALESCE(el->>'follow_up', el->>'followUp', '')), '') AS follow_up
             FROM pg_catalog.jsonb_array_elements(effective_items) AS el
         )
         UPDATE public.report_students rs
@@ -2589,6 +2596,7 @@ BEGIN
             incident_category = ti.incident_category,
             custom_category = ti.custom_category,
             incident_description = ti.incident_description,
+            follow_up = ti.follow_up,
             updated_at = pg_catalog.now()
         FROM target_items ti
         WHERE rs.report_id = clean_report_id
@@ -2618,7 +2626,8 @@ BEGIN
                     )
                     ELSE NULL
                 END AS custom_category,
-                pg_catalog.btrim(COALESCE(el->>'incident_description', el->>'description', '')) AS incident_description
+                pg_catalog.btrim(COALESCE(el->>'incident_description', el->>'description', '')) AS incident_description,
+                NULLIF(pg_catalog.btrim(COALESCE(el->>'follow_up', el->>'followUp', '')), '') AS follow_up
             FROM pg_catalog.jsonb_array_elements(effective_items) AS el
         ),
         new_qn_targets AS (
@@ -2646,7 +2655,8 @@ BEGIN
                 nqt.question_index,
                 nqt.incident_category,
                 nqt.custom_category,
-                nqt.incident_description
+                nqt.incident_description,
+                nqt.follow_up
             FROM public.report_students rs0
             JOIN new_qn_counts nqc
               ON nqc.entry_id = rs0.entry_id
@@ -2672,6 +2682,7 @@ BEGIN
             incident_category = pp.incident_category,
             custom_category = pp.custom_category,
             incident_description = pp.incident_description,
+            follow_up = pp.follow_up,
             updated_at = pg_catalog.now()
         FROM promo_pairs pp
         WHERE rs.id = pp.q0_row_id;
@@ -2698,7 +2709,8 @@ BEGIN
                     )
                     ELSE NULL
                 END AS custom_category,
-                pg_catalog.btrim(COALESCE(el->>'incident_description', el->>'description', '')) AS incident_description
+                pg_catalog.btrim(COALESCE(el->>'incident_description', el->>'description', '')) AS incident_description,
+                NULLIF(pg_catalog.btrim(COALESCE(el->>'follow_up', el->>'followUp', '')), '') AS follow_up
             FROM pg_catalog.jsonb_array_elements(effective_items) AS el
         )
         INSERT INTO public.report_students (
@@ -2714,6 +2726,7 @@ BEGIN
             incident_category,
             custom_category,
             incident_description,
+            follow_up,
             incident_date,
             shift,
             reporter_id,
@@ -2732,6 +2745,7 @@ BEGIN
             ti.incident_category,
             ti.custom_category,
             ti.incident_description,
+            ti.follow_up,
             target_report.incident_date,
             target_report.shift,
             target_report.user_id,

@@ -3250,6 +3250,10 @@ export const mapDbReportStudentToHistoryRecord = (
         ? normalizeTextWhitespace(row.custom_category)
         : undefined,
     description: String(row?.incident_description || '').trim(),
+    followUp:
+      typeof row?.follow_up === 'string' && row.follow_up.trim()
+        ? row.follow_up.trim()
+        : undefined,
     incidentDate: String(row?.incident_date || '').trim(),
     shift: typeof row?.shift === 'string' && row.shift.trim() ? row.shift.trim() : undefined,
     reporterId: String(row?.reporter_id || ''),
@@ -3309,6 +3313,13 @@ function isMissingQuestionIndexColumnError(error: any): boolean {
     msg.includes('question_index') ||
     msg.includes('question_entry_id')
   );
+}
+
+function isMissingFollowUpColumnError(error: any): boolean {
+  if (!error) return false;
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  return (code === '42703' || code === 'PGRST204') && msg.includes('follow_up');
 }
 
 function isMissingSyncReportStudentsRpcError(error: any): boolean {
@@ -3521,6 +3532,7 @@ export async function syncReportStudentsInSupabase(
           ? normalizeTextWhitespace(st.customCategory || '') || null
           : null,
       incident_description: String(st.description || '').trim(),
+      follow_up: String(st.followUp || '').trim() || null,
     });
   }
 
@@ -3673,6 +3685,7 @@ export async function syncReportStudentsInSupabase(
             ? normalizeTextWhitespace(st.customCategory || '') || null
             : null,
         incident_description: String(st.description || '').trim(),
+        follow_up: String(st.followUp || '').trim() || null,
         incident_date: report.incidentDate,
         shift: report.shift || null,
         reporter_id: report.userId,
@@ -3691,6 +3704,7 @@ export async function syncReportStudentsInSupabase(
             incident_category: baseRow.incident_category,
             custom_category: baseRow.custom_category,
             incident_description: baseRow.incident_description,
+            follow_up: baseRow.follow_up,
             incident_date: baseRow.incident_date,
             shift: baseRow.shift,
             reporter_name: baseRow.reporter_name,
@@ -3721,11 +3735,25 @@ export async function syncReportStudentsInSupabase(
       };
     }
 
+    let supportsFollowUpColumn = true;
+
     for (const item of toUpdate) {
-      const { error: updErr } = await client
+      const payloadToSend = supportsFollowUpColumn
+        ? item.payload
+        : (({ follow_up: _ignored, ...rest }) => rest)(item.payload);
+      let { error: updErr } = await client
         .from('report_students')
-        .update(item.payload)
+        .update(payloadToSend)
         .eq('id', item.id);
+      if (updErr && supportsFollowUpColumn && isMissingFollowUpColumnError(updErr)) {
+        supportsFollowUpColumn = false;
+        const { follow_up: _ignored, ...rest } = item.payload;
+        const retryRes = await client
+          .from('report_students')
+          .update(rest)
+          .eq('id', item.id);
+        updErr = retryRes.error;
+      }
       if (updErr) {
         return {
           success: false,
@@ -3735,9 +3763,20 @@ export async function syncReportStudentsInSupabase(
     }
 
     if (toInsert.length > 0) {
-      const { error: insErr } = await client
+      const rowsToInsert = supportsFollowUpColumn
+        ? toInsert
+        : toInsert.map(({ follow_up: _ignored, ...rest }) => rest);
+      let { error: insErr } = await client
         .from('report_students')
-        .insert(toInsert);
+        .insert(rowsToInsert);
+      if (insErr && supportsFollowUpColumn && isMissingFollowUpColumnError(insErr)) {
+        supportsFollowUpColumn = false;
+        const strippedRows = toInsert.map(({ follow_up: _ignored, ...rest }) => rest);
+        const retryRes = await client
+          .from('report_students')
+          .insert(strippedRows);
+        insErr = retryRes.error;
+      }
       if (insErr) {
         return {
           success: false,

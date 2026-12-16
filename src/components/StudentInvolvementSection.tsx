@@ -34,6 +34,7 @@ const createBlankInvolvedStudent = (
   incidentCategory: '',
   customCategory: '',
   description: '',
+  followUp: '',
   isStudentActiveAtSelection: true,
   ...(questionIndex ? { questionIndex } : {}),
   ...(questionIndex && entryId ? { questionEntryId: `${entryId}::q${questionIndex}` } : {}),
@@ -409,35 +410,57 @@ export const StudentInvolvementSection: React.FC<StudentInvolvementSectionProps>
                   </div>
                 </div>
 
-                {/* Keterangan Kejadian Independen per Siswa */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Keterangan Kejadian ({st.studentName || `Siswa #${idx + 1}`}) <span className="text-rose-500">*</span>
-                    </label>
-                    <span className="text-[11px] text-slate-400 font-mono tabular-nums">
-                      {(st.description || '').length} karakter
-                    </span>
+                {/* Keterangan Kejadian (Siswa) & Tindak Lanjut Independen per Siswa */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Keterangan Kejadian (Siswa) <span className="text-rose-500">*</span>
+                      </label>
+                      <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                        {(st.description || '').length} karakter
+                      </span>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={st.description || ''}
+                      onChange={(e) =>
+                        handleRowFieldChange(idx, { description: e.target.value })
+                      }
+                      placeholder={`Jelaskan kronologi atau kondisi ${st.studentName || `siswa #${idx + 1}`}...`}
+                      className={`w-full px-3 py-2 rounded-lg border text-xs bg-white focus:outline-hidden ${
+                        rowErr?.description
+                          ? 'border-rose-400 focus:ring-2 focus:ring-rose-500/20'
+                          : 'border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20'
+                      }`}
+                    />
+                    {rowErr?.description && (
+                      <p className="text-xs text-rose-600 flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{rowErr.description}</span>
+                      </p>
+                    )}
                   </div>
-                  <textarea
-                    rows={2}
-                    value={st.description || ''}
-                    onChange={(e) =>
-                      handleRowFieldChange(idx, { description: e.target.value })
-                    }
-                    placeholder="Jelaskan kronologi, kondisi, atau tindakan penanganan untuk siswa ini..."
-                    className={`w-full px-3 py-2 rounded-lg border text-xs bg-white focus:outline-hidden ${
-                      rowErr?.description
-                        ? 'border-rose-400 focus:ring-2 focus:ring-rose-500/20'
-                        : 'border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20'
-                    }`}
-                  />
-                  {rowErr?.description && (
-                    <p className="text-xs text-rose-600 flex items-center gap-1">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span>{rowErr.description}</span>
-                    </p>
-                  )}
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Tindak Lanjut <span className="font-normal text-slate-400">(Opsional)</span>
+                      </label>
+                      <span className="text-[11px] text-slate-400 font-mono tabular-nums shrink-0">
+                        {(st.followUp || '').length} karakter
+                      </span>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={st.followUp || ''}
+                      onChange={(e) =>
+                        handleRowFieldChange(idx, { followUp: e.target.value })
+                      }
+                      placeholder={`Catat tindak lanjut atau penanganan untuk ${st.studentName || `siswa #${idx + 1}`} (jika ada)...`}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-hidden focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+                    />
+                  </div>
                 </div>
               </div>
             );

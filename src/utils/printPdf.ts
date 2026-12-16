@@ -1864,6 +1864,9 @@ export function buildStudentIncidentRecapPrintHtml(
             ${questionNote}
             <div class="desc-text">${escapeHtml(rec.description || '-')}</div>
           </td>
+          <td class="col-followup">
+            <div class="desc-text">${escapeHtml(rec.followUp?.trim() || '-')}</div>
+          </td>
           <td class="col-reporter">
             ${escapeHtml(rec.reporterName || '-')}
           </td>
@@ -2069,11 +2072,12 @@ export function buildStudentIncidentRecapPrintHtml(
     .recap-table tbody tr:nth-child(even) {
       background-color: #f8fafc;
     }
-    .col-date { width: 14%; }
-    .col-student { width: 21%; }
-    .col-category { width: 13%; }
-    .col-desc { width: 37%; }
-    .col-reporter { width: 15%; }
+    .col-date { width: 13%; }
+    .col-student { width: 18%; }
+    .col-category { width: 12%; }
+    .col-desc { width: 23%; }
+    .col-followup { width: 21%; }
+    .col-reporter { width: 13%; }
     .date-main {
       font-family: monospace;
       font-weight: bold;
@@ -2207,7 +2211,8 @@ export function buildStudentIncidentRecapPrintHtml(
           <th class="col-date">Tanggal &amp; Shift</th>
           <th class="col-student">Siswa &amp; Kelas</th>
           <th class="col-category">Kategori</th>
-          <th class="col-desc">Keterangan</th>
+          <th class="col-desc">Keterangan Kejadian</th>
+          <th class="col-followup">Tindak Lanjut</th>
           <th class="col-reporter">Pelapor</th>
         </tr>
       </thead>

@@ -440,6 +440,12 @@ export function normalizeChecklistAnswers(
                       }
                     : {}),
                   description: typeof st.description === 'string' ? st.description : '',
+                  followUp:
+                    typeof st.followUp === 'string'
+                      ? st.followUp
+                      : typeof st.follow_up === 'string'
+                        ? st.follow_up
+                        : '',
                   ...(typeof st.isStudentActiveAtSelection === 'boolean'
                     ? { isStudentActiveAtSelection: st.isStudentActiveAtSelection }
                     : {}),
@@ -597,6 +603,11 @@ export function normalizeReportStudentIncident(
     : typeof raw.incident_description === 'string'
       ? raw.incident_description
       : '';
+  const followUp = typeof raw.followUp === 'string'
+    ? raw.followUp
+    : typeof raw.follow_up === 'string'
+      ? raw.follow_up
+      : '';
 
   if (!studentId && !studentName) return null;
 
@@ -610,6 +621,7 @@ export function normalizeReportStudentIncident(
     incidentCategory,
     ...(incidentCategory === 'Lainnya' ? { customCategory } : {}),
     description,
+    ...(followUp ? { followUp } : {}),
     ...(typeof raw.isStudentActiveAtSelection === 'boolean'
       ? { isStudentActiveAtSelection: raw.isStudentActiveAtSelection }
       : {}),
@@ -1062,6 +1074,9 @@ function cleanInvolvedStudentList(
           ? normalizeTextWhitespace(st.customCategory)
           : undefined,
       description: String(st.description || '').trim(),
+      ...(String(st.followUp || '').trim()
+        ? { followUp: String(st.followUp || '').trim() }
+        : { followUp: undefined }),
       ...(questionIndex
         ? {
             questionIndex,

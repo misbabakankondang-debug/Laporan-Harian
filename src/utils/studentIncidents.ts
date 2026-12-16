@@ -150,6 +150,9 @@ export function buildAccessibleStudentIncidentHistory(
           customCategory:
             st.incidentCategory === 'Lainnya' ? st.customCategory : undefined,
           description: st.description,
+          ...(String(st.followUp || '').trim()
+            ? { followUp: String(st.followUp || '').trim() }
+            : {}),
           incidentDate: report.incidentDate || report.createdAt.slice(0, 10),
           shift: report.shift,
           reporterId: report.userId || '',

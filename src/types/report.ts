@@ -87,6 +87,7 @@ export interface ReportStudentIncident {
   incidentCategory: StudentIncidentCategory | '';
   customCategory?: string;
   description: string;
+  followUp?: string;
   isStudentActiveAtSelection?: boolean;
   questionIndex?: number;
   questionEntryId?: string;
@@ -109,6 +110,7 @@ export interface StudentIncidentHistoryRecord {
   incidentCategory: StudentIncidentCategory;
   customCategory?: string;
   description: string;
+  followUp?: string;
   incidentDate: string;
   shift?: string;
   reporterId: string;
