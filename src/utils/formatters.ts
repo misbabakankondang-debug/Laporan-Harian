@@ -790,6 +790,7 @@ export interface StudentIncidentRowError {
   incidentCategory?: string;
   customCategory?: string;
   description?: string;
+  followUp?: string;
 }
 
 export interface EntryValidationErrors {
@@ -849,6 +850,10 @@ function validateInvolvedStudentList(
       rowErr.description = 'Keterangan kejadian untuk siswa ini wajib diisi.';
     }
 
+    if (!String(st?.followUp || '').trim()) {
+      rowErr.followUp = 'Tindak lanjut wajib diisi untuk setiap siswa yang terlibat.';
+    }
+
     if (Object.keys(rowErr).length > 0) {
       studentErrors[stIdx] = rowErr;
     }
@@ -862,6 +867,7 @@ function validateInvolvedStudentList(
       firstRowErr.incidentCategory ||
       firstRowErr.customCategory ||
       firstRowErr.description ||
+      firstRowErr.followUp ||
       'Data siswa terlibat belum lengkap.';
     return {
       studentErrors,
@@ -952,16 +958,23 @@ export function validateJenjangEntries(entries: ReportJenjangEntry[]): {
           yesAttachmentErrors[item.questionIndex] =
             `Maksimal ${MAX_CHECKLIST_EVIDENCE_PHOTOS} foto eviden per pertanyaan jawaban Ya.`;
         }
-        if (item.answer === 'ya' && item.questionIndex === 4) {
+        if (
+          item.answer === 'ya' &&
+          (item.questionIndex === 4 || item.questionIndex === 5 || item.questionIndex === 9)
+        ) {
           const hasSelectedStudent =
             Array.isArray(item.involvedStudents) &&
             item.involvedStudents.some((st) => Boolean(String(st?.studentId || '').trim()));
           if (!hasSelectedStudent) {
-            const p4RequiredMsg =
-              'Wajib menambahkan siswa yang terlibat pada laporan kondisi kesehatan ini.';
-            yesInvolvedStudentsSummaries[4] = p4RequiredMsg;
+            const requiredStudentMsgByQuestion: Record<number, string> = {
+              4: 'Wajib menambahkan siswa yang terlibat pada laporan kondisi kesehatan ini.',
+              5: 'Wajib menambahkan siswa yang terlibat pada laporan masalah keamanan ini.',
+              9: 'Wajib menambahkan siswa yang terlibat pada laporan masalah pengasuhan atau pendampingan khusus ini.',
+            };
+            const requiredMsg = requiredStudentMsgByQuestion[item.questionIndex];
+            yesInvolvedStudentsSummaries[item.questionIndex] = requiredMsg;
             if (!firstErrorMessage) {
-              firstErrorMessage = `${label} (Pertanyaan No. 4): ${p4RequiredMsg}`;
+              firstErrorMessage = `${label} (Pertanyaan No. ${item.questionIndex}): ${requiredMsg}`;
             }
           }
         }
